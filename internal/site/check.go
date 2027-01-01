@@ -19,12 +19,20 @@ var (
 	domainName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 	release    = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 	interfaces = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`) // Linux allows 15 characters
+	iqn        = regexp.MustCompile(`^iqn\.[0-9]{4}-[0-9]{2}(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 	partition  = regexp.MustCompile(`^(.+)-part[0-9]+$`)
 )
 
 // Cluster API adds two parts of six characters to a machine's name, and the
 // result may have 63.
 const longestName = 51
+
+// The file system of a tier has the label san- and its name, and XFS allows 12
+// characters.
+const longestTier = 8
+
+// The object store's servers, which the release counts.
+const objectMachines = 3
 
 // In GiB. In the reference 40 filled up with images, and 60 was enough.
 const smallestSystemDisk = 60
@@ -69,6 +77,7 @@ func check(s *Site, root *yaml.Node) []mistake {
 	for _, c := range s.InOrder() {
 		k.cluster(c)
 	}
+	k.storage()
 	k.disks()
 	return k.mistakes
 }
@@ -345,6 +354,17 @@ func (k *checker) required(at place, a Address) {
 }
 
 func (k *checker) names() {
+	clusters := map[string]bool{}
+	for _, c := range k.InOrder() {
+		at, name := place{"clusters", c.Name, "name"}, c.DisplayName()
+		if !label.MatchString(name) {
+			k.add(at, "%q can't be the name of a cluster: use small letters, digits and -", name)
+		} else if clusters[name] {
+			k.add(at, "%s is already the name of a cluster", name)
+		}
+		clusters[name] = true
+	}
+
 	taken := map[string]bool{}
 	for _, c := range k.InOrder() {
 		for i, m := range c.Machines {
@@ -399,7 +419,6 @@ func (k *checker) cluster(c NamedCluster) {
 		// adds one that can fail.
 		k.add(at.to("machines"), "%s has %d control planes: use 1, 3 or 5", at, controlPlanes)
 	}
-	k.tiers(at.to("machines"), c.Machines)
 }
 
 func (k *checker) machine(at place, cluster string, m Machine) {
@@ -455,43 +474,95 @@ func (k *checker) machine(at place, cluster string, m Machine) {
 	}
 	if tiered := m.Role == Block || m.Role == File; tiered && m.Tier == "" {
 		k.add(at.to("tier"), "%s has no tier", name)
-	} else if tiered && !label.MatchString(m.Tier) {
-		// It becomes a part of a variable's name.
-		k.add(at.to("tier"), "%q can't be the name of a tier: use small letters, digits and -", m.Tier)
 	} else if !tiered && m.Tier != "" {
 		k.add(at.to("tier"), "%s has a tier, and only block and file machines have a tier", name)
 	}
 }
 
-// tiers checks that every tier has both machines it needs.
-func (k *checker) tiers(at place, machines []Machine) {
-	type half struct {
-		tier string
-		role Role
+// storage checks what the programs on the storage cluster would refuse.
+func (k *checker) storage() {
+	cluster := k.Clusters.Storage
+	at := place{"clusters", storageCluster}
+	if base := cluster.IQNBase; base != "" && !iqn.MatchString(base) {
+		k.add(at.to("iqn"), "%q is not the start of iSCSI names, such as iqn.2027-01.org.example", base)
 	}
-	has := map[half]bool{}
-	server := map[string]string{} // the file machine, by tier
-	for _, m := range machines {
-		has[half{m.Tier, m.Role}] = true
-	}
-	for i, m := range machines {
-		if m.Tier == "" {
-			continue
-		}
-		if m.Role == File {
-			if server[m.Tier] != "" {
-				k.add(at.to(i, "tier"), "the tier %s has a file machine already, %s", m.Tier, server[m.Tier])
+
+	objects := 0
+	machines := map[string]map[Role]string{} // by tier
+	for i, m := range cluster.Machines {
+		here := at.to("machines", i)
+		switch m.Role {
+		case Object:
+			objects++
+			if len(m.Disks) != 1 {
+				k.add(here.to("disks"), "%s has %d disks, and an object machine needs exactly 1", m.Name, len(m.Disks))
 			}
-			server[m.Tier] = m.Name
+		case Block, File:
+			what := "files"
+			if m.Role == Block {
+				what = "its disks"
+			}
 			if !m.StorageAddress.IsValid() {
-				k.add(at.to(i, "storage_address"), "%s has no storage_address, and it serves files there", m.Name)
+				k.add(here.to("storage_address"), "%s has no storage_address, and it serves %s there", m.Name, what)
+			}
+			if m.Tier == "" {
+				continue // reported with the machine
+			}
+			tier, ok := cluster.Tiers[m.Tier]
+			if !ok {
+				k.add(here.to("tier"), "clusters.storage.tiers has no tier %s", m.Tier)
+				continue
+			}
+			if machines[m.Tier] == nil {
+				machines[m.Tier] = map[Role]string{}
+			}
+			if other := machines[m.Tier][m.Role]; other != "" {
+				k.add(here.to("tier"), "the tier %s has a %s machine already, %s", m.Tier, m.Role, other)
+			}
+			machines[m.Tier][m.Role] = m.Name
+			if m.Role == Block {
+				k.array(here.to("disks"), m, tier)
+			}
+		case ControlPlane, Worker:
+		}
+	}
+	if objects != objectMachines {
+		k.add(at.to("machines"), "clusters.storage has %d object machines, and the release needs %d", objects, objectMachines)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(cluster.Tiers)) {
+		here := at.to("tiers", name)
+		if !label.MatchString(name) || len(name) > longestTier {
+			k.add(here, "%q can't be the name of a tier: use small letters, digits and -, at most %d", name, longestTier)
+		}
+		if cluster.Tiers[name].Protect == "" {
+			k.add(here, "%s doesn't say how it is protected: use mirror or stripe", here)
+		}
+		var missing []string
+		for _, role := range []Role{Block, File} {
+			if machines[name][role] == "" {
+				missing = append(missing, fmt.Sprintf("no %s machine", role))
 			}
 		}
-		if m.Role == Block && !has[half{m.Tier, File}] {
-			k.add(at.to(i, "tier"), "the tier %s has no file machine", m.Tier)
+		if len(missing) > 0 {
+			k.add(here, "the tier %s has %s", name, strings.Join(missing, " and "))
 		}
-		if m.Role == File && !has[half{m.Tier, Block}] {
-			k.add(at.to(i, "tier"), "the tier %s has no block machine", m.Tier)
+	}
+}
+
+// array checks the disks of a tier.
+func (k *checker) array(at place, m Machine, tier Tier) {
+	n := len(m.Disks)
+	switch {
+	case tier.Protect == Mirror && n != 2:
+		k.add(at, "%s has %d disks, and a mirror needs exactly 2", m.Name, n)
+	case tier.Protect == Stripe && n < 2:
+		k.add(at, "%s has %d disks, and a stripe needs 2 or more", m.Name, n)
+	}
+	for _, d := range m.Disks {
+		if d.Data != "" && m.Disks[0].Data != "" && d.Data != m.Disks[0].Data {
+			k.add(at, "%s would keep one disk of the tier %s and erase another", m.Name, m.Tier)
+			break
 		}
 	}
 }

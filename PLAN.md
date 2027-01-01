@@ -39,7 +39,7 @@ follows, and files on one workstation. nautikon is that procedure as one program
 | # | nautikon must | From |
 |---|---|---|
 | N1 | Read one site file. Refuse overlapping networks, an address or disk claimed twice, and a control-plane address inside the DHCP range | maintainer (one declarative file); lab |
-| N2 | List every disk it will erase, ask, and erase no other | lab |
+| N2 | List every disk it will erase, ask, and erase no other. To erase means that every byte reads as zero afterwards, checked by reading the whole disk: the storage machines refuse a disk with anything left on it, and removing only the signatures, or only discarding, leaves something on some disks. This takes about an hour for 2 TB, and nautikon says so | lab |
 | N3 | Build the management cluster from nothing with a temporary one, hand it over to itself, remove the temporary one | lab |
 | N4 | Create the other clusters in order: storage, then platform | lab |
 | N5 | Bring each cluster up to Flux: swap check, kubelet certificates, host keys, network, default storage, Flux and its two secrets | lab |

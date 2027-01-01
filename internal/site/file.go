@@ -104,6 +104,25 @@ func (r *Role) UnmarshalText(text []byte) error {
 	return fmt.Errorf("%q is not a role: use control-plane, worker, block, file or object", text)
 }
 
+// Protection is how the disks of a tier work together.
+type Protection string
+
+// The protections.
+const (
+	Mirror Protection = "mirror" // two disks with the same data
+	Stripe Protection = "stripe" // every disk has a part, and all are needed
+)
+
+// UnmarshalText reads a protection.
+func (p *Protection) UnmarshalText(text []byte) error {
+	switch protection := Protection(text); protection {
+	case Mirror, Stripe, "":
+		*p = protection
+		return nil
+	}
+	return fmt.Errorf("%q doesn't protect a tier: use mirror or stripe", text)
+}
+
 // Data says what happens to the data on a disk.
 type Data string
 

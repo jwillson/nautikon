@@ -4,7 +4,7 @@
 # place, and see what nautikon makes of the file with: nautikon check
 
 name: example
-zone: platform.example.org  # the site's DNS hands this zone to nautikon
+zone: k8s.example.org  # the site's DNS hands this zone to nautikon
 kubernetes: v1.38.0
 
 # Who may log in to the machines.
@@ -81,8 +81,15 @@ clusters:
         system_disk_gib: 40
         disks:
           - {path: /dev/disk/by-id/ata-EXAMPLE_OBJECT, data: erase}
+      - {name: storage-object-1, role: object, address: 192.0.2.91, cpus: 4, memory_gib: 8, system_disk_gib: 40, disks: [{path: /dev/disk/by-id/ata-EXAMPLE_OBJECT_1, data: erase}]}
+      - {name: storage-object-2, role: object, address: 192.0.2.92, cpus: 4, memory_gib: 8, system_disk_gib: 40, disks: [{path: /dev/disk/by-id/ata-EXAMPLE_OBJECT_2, data: erase}]}
+    # mirror: two disks with the same data, so one can fail.
+    # stripe: fast, and if one disk fails, everything on the tier is lost.
+    tiers:
+      home: {protect: mirror}
 
   platform:
+    name: platform  # optional: each cluster can have a name of its own, which becomes a part of names in DNS
     api: 192.0.2.64
     pods: 198.19.0.0/18
     services: 198.19.64.0/20

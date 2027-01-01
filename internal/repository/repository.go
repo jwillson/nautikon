@@ -13,8 +13,6 @@ import (
 	"regexp"
 	"strings"
 
-	"go.yaml.in/yaml/v4"
-
 	"github.com/jwillson/nautikon/internal/site"
 )
 
@@ -46,6 +44,7 @@ func Variables(s *site.Site) map[string]string {
 	}
 	for _, c := range s.InOrder() {
 		cluster := "SITE_" + variable(c.Name) + "_"
+		values[cluster+"NAME"] = c.DisplayName()
 		values[cluster+"API"] = c.API.String()
 		values[cluster+"PODS"] = c.Pods.String()
 		values[cluster+"SERVICES"] = c.Services.String()
@@ -112,7 +111,7 @@ func Write(s *site.Site, release, to string) (err error) {
 	if len(missing) > 0 {
 		return errors.Join(missing...)
 	}
-	if err := writeSite(filepath.Join(draft, "site"), values); err != nil {
+	if err := writeSite(filepath.Join(draft, "site"), s, values); err != nil {
 		return err
 	}
 	// MkdirTemp lets only its owner in.
@@ -181,40 +180,4 @@ func check(name, text string, values map[string]string) []error {
 		}
 	}
 	return missing
-}
-
-const header = "# Written by nautikon from the site file. Change the site file instead.\n"
-
-// writeSite writes the folder that Flux reads the site's values from.
-func writeSite(dir string, values map[string]string) error {
-	type metadata struct {
-		Name      string `yaml:"name"`
-		Namespace string `yaml:"namespace"`
-	}
-	documents := map[string]any{
-		"kustomization.yaml": struct {
-			APIVersion string   `yaml:"apiVersion"`
-			Kind       string   `yaml:"kind"`
-			Resources  []string `yaml:"resources"`
-		}{"kustomize.config.k8s.io/v1beta1", "Kustomization", []string{"site.yaml"}},
-		"site.yaml": struct {
-			APIVersion string            `yaml:"apiVersion"`
-			Kind       string            `yaml:"kind"`
-			Metadata   metadata          `yaml:"metadata"`
-			Data       map[string]string `yaml:"data"`
-		}{"v1", "ConfigMap", metadata{"site", "flux-system"}, values},
-	}
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		return err
-	}
-	for name, document := range documents {
-		data, err := yaml.Dump(document)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), append([]byte(header), data...), 0o644); err != nil {
-			return err
-		}
-	}
-	return nil
 }

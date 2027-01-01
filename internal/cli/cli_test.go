@@ -31,12 +31,14 @@ func TestInitWritesAFileThatCheckAccepts(t *testing.T) {
 	if code != 0 {
 		t.Fatal(stderr)
 	}
-	const want = `example is in order: 3 clusters with 9 machines. Nothing was changed.
+	const want = `example is in order: 3 clusters with 11 machines. Nothing was changed.
 
-The machines' own disks can grow to 420 GiB together, in /var/lib/nautikon of host.example.org.
+The machines' own disks can grow to 500 GiB together, in /var/lib/nautikon of host.example.org.
 
 Building it would ERASE these disks of host.example.org:
   /dev/disk/by-id/ata-EXAMPLE_OBJECT     for storage-object-0
+  /dev/disk/by-id/ata-EXAMPLE_OBJECT_1   for storage-object-1
+  /dev/disk/by-id/ata-EXAMPLE_OBJECT_2   for storage-object-2
   /dev/disk/by-id/nvme-EXAMPLE_PLATFORM  for platform-worker-0
 
 It would use these with the data that is on them:

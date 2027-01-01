@@ -77,7 +77,7 @@ func TestVariables(t *testing.T) {
 	got := Variables(example(t, "{s3: 192.0.2.89}", "{s3: 192.0.2.89, slurm-login: 192.0.2.94}"))
 	want := map[string]string{
 		"SITE_NAME":            "example",
-		"SITE_ZONE":            "platform.example.org",
+		"SITE_ZONE":            "k8s.example.org",
 		"SITE_ADMIN":           "admin",
 		"SITE_HOST":            "192.0.2.2",
 		"SITE_GATEWAY":         "192.0.2.1",
@@ -89,6 +89,9 @@ func TestVariables(t *testing.T) {
 		"SITE_STORAGE_NETWORK_PODS_LAST":  "198.51.100.191",
 		"SITE_STORAGE_NETWORK_FIXED":      "198.51.100.192/29",
 
+		"SITE_MANAGEMENT_NAME":                "management",
+		"SITE_STORAGE_NAME":                   "storage",
+		"SITE_PLATFORM_NAME":                  "platform",
 		"SITE_MANAGEMENT_API":                 "192.0.2.44",
 		"SITE_MANAGEMENT_PODS":                "198.18.0.0/18",
 		"SITE_MANAGEMENT_SERVICES":            "198.18.64.0/20",
@@ -100,7 +103,7 @@ func TestVariables(t *testing.T) {
 		"SITE_STORAGE_API":                 "192.0.2.84",
 		"SITE_STORAGE_PODS":                "198.18.128.0/18",
 		"SITE_STORAGE_SERVICES":            "198.18.192.0/20",
-		"SITE_STORAGE_NODES":               "192.0.2.81,192.0.2.85,192.0.2.87,192.0.2.90",
+		"SITE_STORAGE_NODES":               "192.0.2.81,192.0.2.85,192.0.2.87,192.0.2.90,192.0.2.91,192.0.2.92",
 		"SITE_STORAGE_FILES_HOME":          "198.51.100.87",
 		"SITE_STORAGE_ADDRESS_S3":          "192.0.2.89",
 		"SITE_STORAGE_ADDRESS_SLURM_LOGIN": "192.0.2.94",
@@ -157,7 +160,8 @@ func TestWriteCopiesTheReleaseAndAddsTheSite(t *testing.T) {
 			t.Errorf("%s is %q, want %q", name, got[name], text)
 		}
 	}
-	want := []string{"clusters/platform/site.yaml", "platform/dns/zone.yaml", "site/kustomization.yaml", "site/site.yaml"}
+	want := []string{"clusters/platform/site.yaml", "platform/dns/zone.yaml", "site/kustomization.yaml",
+		"site/platform/diskpools.yaml", "site/site.yaml", "site/storage/tiers.yaml", "site/storage/volumes.yaml"}
 	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
 		t.Errorf("got %v, want %v", names, want)
 	}
@@ -182,7 +186,10 @@ func TestTwoSitesShareNoValue(t *testing.T) {
 	from := release(t, map[string]string{"platform/dns/zone.yaml": "zone: ${SITE_ZONE}\napi: ${SITE_PLATFORM_API}\n"})
 	sites := []*site.Site{
 		example(t),
-		example(t, "name: example\n", "name: second\n", "platform.example.org", "cloud.example.net", "user: admin", "user: operator",
+		example(t, "name: example\n", "name: second\n", "k8s.example.org", "cloud.example.net", "tier: home", "tier: data", "home: {protect", "data: {protect",
+			"name: platform  #", "name: compute  #", "  storage:\n    api", "  storage:\n    name: depot\n    api",
+			"  management:\n", "  management:\n    name: control\n",
+			"storage-", "depot-", "platform-", "compute-", "management-", "control-", "user: admin", "user: operator",
 			"192.0.2.", "203.0.113.", "203.0.113.", "192.0.2.", "198.51.100.", "198.18.7.", "198.18.", "240.0.", "198.19.", "240.1."),
 	}
 	var written []map[string]string
@@ -195,6 +202,15 @@ func TestTwoSitesShareNoValue(t *testing.T) {
 	}
 	for i, s := range sites {
 		other := written[1-i]
+		for _, c := range s.InOrder() {
+			for _, m := range c.Machines {
+				for file, text := range other {
+					if strings.Contains(text, m.Name) {
+						t.Errorf("%s of %s is in the other site's %s", m.Name, s.Name, file)
+					}
+				}
+			}
+		}
 		for name, value := range Variables(s) {
 			for file, text := range other {
 				if strings.Contains(text, ": "+value+"\n") {
@@ -281,4 +297,97 @@ func TestAScriptStaysExecutable(t *testing.T) {
 			t.Errorf("%s can be run: %t, want %t", name, got, want)
 		}
 	}
+}
+
+// written renders the example and returns one file, without its first line.
+func written(t *testing.T, s *site.Site, name string) string {
+	t.Helper()
+	to := filepath.Join(t.TempDir(), "repository")
+	if err := Write(s, release(t, nil), to); err != nil {
+		t.Fatal(err)
+	}
+	text, ok := strings.CutPrefix(files(t, to)[name], header)
+	if !ok {
+		t.Errorf("%s doesn't say who wrote it", name)
+	}
+	return text
+}
+
+// same compares two YAML texts by what they mean.
+func same(t *testing.T, got, want string) {
+	t.Helper()
+	var texts [2]string
+	for i, text := range []string{got, want} {
+		var documents []any
+		if err := yaml.Load([]byte(text), &documents, yaml.WithAllDocuments()); err != nil {
+			t.Fatalf("%v in\n%s", err, text)
+		}
+		data, err := yaml.Dump(documents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts[i] = string(data)
+	}
+	if texts[0] != texts[1] {
+		t.Errorf("got\n%s\nwant\n%s", texts[0], texts[1])
+	}
+}
+
+func TestTiers(t *testing.T) {
+	const want = `
+iqnPrefix: iqn.2027-01.org.example.k8s.storage
+tiers:
+  home:
+    durability: sync
+    lun: {node: storage-block-0, portal: 198.51.100.85, array: {level: 1, members: [virtio-pt0, virtio-pt1]}}
+    mds: {node: storage-file-0, address: 198.51.100.87, export: /export/home}
+    clients: [198.51.100.65]
+objectDrives:
+  nodes:
+    storage-object-0: [{name: d0, device: virtio-pt0, label: san-obj0-d0}]
+    storage-object-1: [{name: d0, device: virtio-pt0, label: san-obj1-d0}]
+    storage-object-2: [{name: d0, device: virtio-pt0, label: san-obj2-d0}]
+`
+	same(t, written(t, example(t), "site/storage/tiers.yaml"), want)
+
+	stripe := strings.NewReplacer("sync", "async", "level: 1", "level: 0").Replace(want)
+	same(t, written(t, example(t, "protect: mirror", "protect: stripe"), "site/storage/tiers.yaml"), stripe)
+}
+
+func TestVolumes(t *testing.T) {
+	var want strings.Builder
+	for _, n := range []string{"0", "1", "2"} {
+		want.WriteString(strings.ReplaceAll(`---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: san-object-obj-INDEX-d0
+  labels: {app.kubernetes.io/part-of: san-object}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: san-object-drive
+  volumeMode: Filesystem
+  local: {path: /var/lib/san-object/d0/data}
+  claimRef: {namespace: san-object, name: data-rustfs-INDEX}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/hostname, operator: In, values: [storage-object-INDEX]}
+`, "INDEX", n))
+	}
+	same(t, written(t, example(t), "site/storage/volumes.yaml"), want.String())
+}
+
+func TestDiskPools(t *testing.T) {
+	same(t, written(t, example(t), "site/platform/diskpools.yaml"), `
+apiVersion: openebs.io/v1beta3
+kind: DiskPool
+metadata: {name: platform-worker-0-d0, namespace: openebs}
+spec:
+  node: platform-worker-0
+  disks: [/dev/disk/by-id/virtio-pt0]
+`)
 }

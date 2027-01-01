@@ -53,19 +53,29 @@ type Site struct {
 	} `yaml:"services"`
 	Clusters struct {
 		Management Cluster `yaml:"management"`
-		Storage    Cluster `yaml:"storage"`
-		Platform   Cluster `yaml:"platform"`
+		Storage    struct {
+			Cluster `yaml:",inline"`
+			Tiers   map[string]Tier `yaml:"tiers"`
+			IQNBase string          `yaml:"iqn"` // empty for the one that IQN makes
+		} `yaml:"storage"`
+		Platform Cluster `yaml:"platform"`
 	} `yaml:"clusters"`
 }
 
 // Cluster is one Kubernetes cluster.
 type Cluster struct {
+	Name          string             `yaml:"name"` // empty for its name in the site file
 	API           Address            `yaml:"api"`
 	Pods          Network            `yaml:"pods"`
 	Services      Network            `yaml:"services"`
 	LoadBalancers Range              `yaml:"load_balancers"` // the zero value if there is none
 	Addresses     map[string]Address `yaml:"addresses"`      // what it serves beside its machines
 	Machines      []Machine          `yaml:"machines"`
+}
+
+// Tier is a part of the storage for files, on disks of its own.
+type Tier struct {
+	Protect Protection `yaml:"protect"`
 }
 
 // Machine is one virtual machine.
@@ -94,11 +104,26 @@ type NamedCluster struct {
 	*Cluster
 }
 
+// DisplayName is the name that the cluster has in DNS and on the storage.
+func (c NamedCluster) DisplayName() string { return cmp.Or(c.Cluster.Name, c.Name) }
+
+// IQN is the start of the names that the disks of the storage cluster have in
+// the network. A running site can't change it. Its date has to be the same
+// each time, so it is not today's.
+func (s *Site) IQN() string {
+	if s.Clusters.Storage.IQNBase != "" {
+		return s.Clusters.Storage.IQNBase
+	}
+	words := strings.Split(s.Zone, ".")
+	slices.Reverse(words)
+	return "iqn.2027-01." + strings.Join(words, ".") + "." + cmp.Or(s.Clusters.Storage.Name, storageCluster)
+}
+
 // InOrder returns the clusters in the order in which they are built.
 func (s *Site) InOrder() []NamedCluster {
 	return []NamedCluster{
 		{"management", &s.Clusters.Management},
-		{storageCluster, &s.Clusters.Storage},
+		{storageCluster, &s.Clusters.Storage.Cluster},
 		{platformCluster, &s.Clusters.Platform},
 	}
 }
