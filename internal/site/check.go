@@ -306,7 +306,12 @@ func (k *checker) cluster(c NamedCluster) {
 	at := place{"clusters", c.Name}
 	k.required(at.to("api"), c.API)
 	for _, name := range slices.Sorted(maps.Keys(c.Addresses)) {
-		k.required(at.to("addresses", name), c.Addresses[name])
+		here := at.to("addresses", name)
+		// It becomes a part of a variable's name.
+		if !label.MatchString(name) {
+			k.add(here, "%q can't be the name of an address: use small letters, digits and -", name)
+		}
+		k.required(here, c.Addresses[name])
 	}
 
 	controlPlanes := 0

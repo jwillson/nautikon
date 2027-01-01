@@ -108,6 +108,8 @@ func TestMistakes(t *testing.T) {
 		{"uplink without a network", "network: 203.0.113.0/24, ", "", 0, "network.uplink.network is missing"},
 		{"data disk on a control plane", "192.0.2.61, cpus: 4", "192.0.2.61, data_disk_gib: 40, cpus: 4", 0, "platform-0 has a data_disk_gib, and only workers have one"},
 
+		{"bad name of an address", "{s3: 192.0.2.89}", "{s_3: 192.0.2.89}", 0, `"s_3" can't be the name of an address`},
+
 		// Disks.
 		{"disk claimed twice", "by-id/nvme-EXAMPLE_PLATFORM", "by-id/ata-EXAMPLE_HOME_1", 0, "ata-EXAMPLE_HOME_1 already belongs to storage-block-0"},
 		{"partition of a claimed disk", "by-id/nvme-EXAMPLE_PLATFORM", "by-id/ata-EXAMPLE_HOME_1-part2", 0, "is a part of /dev/disk/by-id/ata-EXAMPLE_HOME_1, which belongs to storage-block-0"},

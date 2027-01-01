@@ -83,6 +83,32 @@ func TestCheckSaysWhenNoDiskIsErased(t *testing.T) {
 	}
 }
 
+func TestRenderWritesTheRepository(t *testing.T) {
+	dir := t.TempDir()
+	path, release, to := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "release"), filepath.Join(dir, "repository")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"clusters", "platform"} {
+		if err := os.MkdirAll(filepath.Join(release, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr, code := run(t, "render", "--site", path, "--release", release, "--to", to)
+	if code != 0 || stdout != to+" is written, with the values of example in site/site.yaml.\n" {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(to, "site", "site.yaml")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRenderNeedsToKnowWhere(t *testing.T) {
+	if _, stderr, code := run(t, "render"); code != 1 || !strings.Contains(stderr, `"release", "to" not set`) {
+		t.Errorf("code %d, %s", code, stderr)
+	}
+}
+
 func TestVersion(t *testing.T) {
 	if stdout, _, _ := run(t, "version"); stdout != "nautikon v0.1.0 (commit 0123456789ab)\n" {
 		t.Errorf("got %q", stdout)
