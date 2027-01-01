@@ -80,7 +80,7 @@ func TestMistakes(t *testing.T) {
 		// Networks.
 		{"pods overlap with machines", "pods: 198.19.0.0/18", "pods: 192.0.0.0/16", 0, "192.0.0.0/16, overlaps with"},
 		{"pods of two clusters overlap", "pods: 198.19.0.0/18", "pods: 198.18.128.0/18", 0, "clusters.platform.pods, 198.18.128.0/18, overlaps with clusters.storage.pods, 198.18.128.0/18"},
-		{"storage overlaps with uplink", "uplink: 203.0.113.0/24", "uplink: 198.51.0.0/16", 0, "network.uplink, 198.51.0.0/16, overlaps with network.storage"},
+		{"storage overlaps with uplink", "{network: 203.0.113.0/24, router: 203.0.113.1, gateway: 203.0.113.37}", "{network: 198.51.0.0/16}", 0, "network.uplink.network, 198.51.0.0/16, overlaps with network.storage"},
 
 		// Addresses.
 		{"address claimed twice", "address: 192.0.2.65", "address: 192.0.2.90", 0, "192.0.2.90 is already the address of storage-object-0"},
@@ -97,10 +97,21 @@ func TestMistakes(t *testing.T) {
 		{"DHCP range elsewhere", "last: 192.0.2.200", "last: 198.51.100.200", 0, "198.51.100.200 is not in network.machines"},
 		{"no end of the DHCP range", ", last: 192.0.2.200", "", 0, "network.dhcp needs first and last"},
 
+		// The host and its uplink.
+		{"no folder for images", "images: /var/lib/nautikon", "images:", 0, "host.images is missing"},
+		{"folder that depends on where one is", "images: /var/lib/nautikon", "images: nautikon", 0, `"nautikon" is not the full path of a folder`},
+		{"root folder", "images: /var/lib/nautikon", "images: /", 0, `"/" is not the full path of a folder`},
+		{"bad interface", "rdma_interface: enp4s0", "rdma_interface: enp4s0/1", 0, `"enp4s0/1" is not the name of a network card`},
+		{"gateway without a router", "router: 203.0.113.1, ", "", 0, "network.uplink needs both router and gateway, or neither"},
+		{"uplink address elsewhere", "gateway: 203.0.113.37", "gateway: 192.0.2.37", 0, "192.0.2.37 is not in network.uplink.network, 203.0.113.0/24"},
+		{"gateway with the router's address", "gateway: 203.0.113.37", "gateway: 203.0.113.1", 0, "203.0.113.1 is already network.uplink.router"},
+		{"uplink without a network", "network: 203.0.113.0/24, ", "", 0, "network.uplink.network is missing"},
+		{"data disk on a control plane", "192.0.2.61, cpus: 4", "192.0.2.61, data_disk_gib: 40, cpus: 4", 0, "platform-0 has a data_disk_gib, and only workers have one"},
+
 		// Disks.
 		{"disk claimed twice", "by-id/nvme-EXAMPLE_PLATFORM", "by-id/ata-EXAMPLE_HOME_1", 0, "ata-EXAMPLE_HOME_1 already belongs to storage-block-0"},
 		{"partition of a claimed disk", "by-id/nvme-EXAMPLE_PLATFORM", "by-id/ata-EXAMPLE_HOME_1-part2", 0, "is a part of /dev/disk/by-id/ata-EXAMPLE_HOME_1, which belongs to storage-block-0"},
-		{"disk of a claimed partition", "by-id/ata-EXAMPLE_HOME_1", "by-id/nvme-EXAMPLE_PLATFORM-part1", 27, "nvme-EXAMPLE_PLATFORM has a part, /dev/disk/by-id/nvme-EXAMPLE_PLATFORM-part1, which belongs to storage-block-0"},
+		{"disk of a claimed partition", "by-id/ata-EXAMPLE_HOME_1", "by-id/nvme-EXAMPLE_PLATFORM-part1", 28, "nvme-EXAMPLE_PLATFORM has a part, /dev/disk/by-id/nvme-EXAMPLE_PLATFORM-part1, which belongs to storage-block-0"},
 		{"name that can move", "/dev/disk/by-id/nvme-EXAMPLE_PLATFORM", "/dev/nvme0n1", 0, `"/dev/nvme0n1" can name another disk after a restart`},
 		{"path out of by-id", "by-id/nvme-EXAMPLE_PLATFORM", "by-id/../../sda", 0, "can name another disk after a restart"},
 		{"nothing said about the data", "ata-EXAMPLE_OBJECT, data: erase", "ata-EXAMPLE_OBJECT", 0, "say what happens to the data on /dev/disk/by-id/ata-EXAMPLE_OBJECT"},
@@ -111,7 +122,6 @@ func TestMistakes(t *testing.T) {
 		{"two control planes", "management-2, role: control-plane", "management-2, role: worker", -3, "clusters.management has 2 control planes: use 1, 3 or 5"},
 		{"no control plane", "platform-0, role: control-plane", "platform-0, role: worker", -1, "clusters.platform has no control plane"},
 		{"small control plane", "192.0.2.61, cpus: 4", "192.0.2.61, cpus: 1", 0, "platform-0 has 1 CPU, and kubeadm wants 2 for a control plane"},
-		{"storage role elsewhere", "role: worker\n", "role: object\n", 0, "only the storage cluster has machines with the role object"},
 		{"tier on a worker", "role: worker\n", "role: worker\n        tier: home\n", 1, "only block and file machines have a tier"},
 
 		// Services the site has.
@@ -145,13 +155,16 @@ func TestMistakes(t *testing.T) {
 // One change can make several things wrong.
 func TestMistakesThatComeTogether(t *testing.T) {
 	tests := []struct{ name, old, new, want string }{
-		{"no storage network", "  storage: 198.51.100.0/24", "  #", `62: storage-block-0 has a storage_address, and network.storage is missing
-69: storage-file-0 has a storage_address, and network.storage is missing
-89: platform-worker-0 has a storage_address, and network.storage is missing`},
-		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `60: the tier home has no file machine
-69: the tier scratch has no block machine`},
-		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `58: storage-block-0 has no tier
-68: the tier home has no block machine`},
+		{"no storage network", "  storage: 198.51.100.0/24", "  #", `21: host.rdma_interface is there, and network.storage is missing
+65: storage-block-0 has a storage_address, and network.storage is missing
+72: storage-file-0 has a storage_address, and network.storage is missing
+92: platform-worker-0 has a storage_address, and network.storage is missing`},
+		{"storage role in another cluster", "role: worker\n", "role: object\n", `90: only the storage cluster has machines with the role object
+96: platform-worker-0 has a data_disk_gib, and only workers have one`},
+		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `63: the tier home has no file machine
+72: the tier scratch has no block machine`},
+		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `61: storage-block-0 has no tier
+71: the tier home has no block machine`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -160,6 +173,15 @@ func TestMistakesThatComeTogether(t *testing.T) {
 				t.Errorf("got\n%v\nwant\n%s", err, test.want)
 			}
 		})
+	}
+}
+
+func TestRDMANeedsAStorageNetwork(t *testing.T) {
+	text, _ := change(t, string(Example), "  storage: 198.51.100.0/24", "  #")
+	_, err := read(t, text)
+	const want = "host.rdma_interface is there, and network.storage is missing"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("got %v, want %s", err, want)
 	}
 }
 

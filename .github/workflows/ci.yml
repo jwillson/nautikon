@@ -1,0 +1,121 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Security holes turn up without any change here.
+    - cron: '29 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    # Only the commits that are new in this push or pull request, so nothing
+    # needs an exception.
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: gitleaks on the new commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # gitleaks says "no leaks found" and exits 0 even when it could not
+          # read the commits, so an error in its output fails the check too.
+          set -o pipefail
+          podman run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git -v --redact --no-banner --log-opts="$BASE..$HEAD" /repo 2>&1 | tee "$RUNNER_TEMP/gitleaks.log"
+          ! grep -q ERR "$RUNNER_TEMP/gitleaks.log"
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v10.0.0
+        with:
+          version: v2.16.0
+      - name: no private addresses
+        # Nothing here belongs to one network. Examples use the documentation
+        # ranges, such as 192.0.2.0/24.
+        run: |
+          private='\b(10(\.[0-9]{1,3}){3}|(192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\.[0-9]{1,3}){2}|fd[0-9a-f]{2}:[0-9a-f]{0,4}:)'
+          git grep -nE "$private" && found=0 || found=$?
+          test "$found" = 1  # 0: there is one. Anything else: the search failed.
+      - name: test
+        run: go test -race ./...
+      - name: build for every platform
+        run: |
+          for platform in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+            echo "$platform"
+            CGO_ENABLED=0 GOOS=${platform%/*} GOARCH=${platform#*/} \
+              go build -trimpath -o "$RUNNER_TEMP/$platform/" ./cmd/nautikon
+          done
+      - name: the program knows its commit
+        run: |
+          "$RUNNER_TEMP/linux/amd64/nautikon" version | tee version.txt
+          grep -F "(commit $(git rev-parse --short=12 HEAD))" version.txt
+
+  other-systems:
+    # Weekly, because these machines cost more for a private repository.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: go
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - run: go build ./cmd/nautikon
+      - run: ./nautikon version
+
+  vulnerabilities:
+    # Known security holes in what the program uses. Weekly, because new ones
+    # are found without any change here.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # Go's own fixes count too, so this needs its newest patch release.
+          check-latest: true
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  report:
+    # Nobody watches the weekly run, so a failure opens an issue.
+    if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [go, other-systems, vulnerabilities]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: open an issue, or add to the one that is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The weekly run fails
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          issue=$(gh issue list --limit 1000 --json number,title \
+            --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "It failed again: $RUN"
+          else
+            gh issue create --title "$TITLE" --body "This run failed: $RUN"
+          fi

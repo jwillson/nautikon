@@ -18,6 +18,7 @@ var (
 	label      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	domainName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 	release    = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	interfaces = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`) // Linux allows 15 characters
 	partition  = regexp.MustCompile(`^(.+)-part[0-9]+$`)
 )
 
@@ -56,6 +57,7 @@ func check(s *Site, root *yaml.Node) []mistake {
 	k.general()
 	k.networks()
 	k.dhcp()
+	k.uplink()
 	k.services()
 	k.names()
 	for _, c := range s.InOrder() {
@@ -96,6 +98,20 @@ func (k *checker) general() {
 	if k.Host.SSH == "" {
 		k.add(place{"host", "ssh"}, "host.ssh is missing")
 	}
+	if images := k.Host.Images; images == "" {
+		k.add(place{"host", "images"}, "host.images is missing")
+	} else if !path.IsAbs(images) || path.Clean(images) == "/" {
+		k.add(place{"host", "images"}, "%q is not the full path of a folder, such as /var/lib/nautikon", images)
+	}
+	if card := k.Host.RDMAInterface; card != "" {
+		at := place{"host", "rdma_interface"}
+		if !interfaces.MatchString(card) {
+			k.add(at, "%q is not the name of a network card, such as enp4s0", card)
+		}
+		if !k.Network.Storage.IsValid() {
+			k.add(at, "%s is there, and network.storage is missing", at)
+		}
+	}
 }
 
 // isPublicKey tells if the text is a line such as ssh-ed25519 AAAA... name.
@@ -117,7 +133,7 @@ func (k *checker) networks() {
 	all := []network{
 		{place{"network", "machines"}, k.Network.Machines},
 		{place{"network", "storage"}, k.Network.Storage},
-		{place{"network", "uplink"}, k.Network.Uplink},
+		{place{"network", "uplink", "network"}, k.Network.Uplink.Network},
 	}
 	if !k.Network.Machines.IsValid() {
 		k.add(all[0].at, "%s is missing", all[0].at)
@@ -152,6 +168,31 @@ func (k *checker) dhcp() {
 	inside := k.inside(at.to("first"), first, k.Network.Machines, "network.machines")
 	if k.inside(at.to("last"), last, k.Network.Machines, "network.machines") && inside && last.Less(first.Addr) {
 		k.add(at, "the DHCP range ends before it starts")
+	}
+}
+
+func (k *checker) uplink() {
+	at := place{"network", "uplink"}
+	uplink := k.Network.Uplink
+	if !uplink.Router.IsValid() && !uplink.Gateway.IsValid() {
+		return
+	}
+	if !uplink.Network.IsValid() {
+		k.add(at, "network.uplink.network is missing")
+		return
+	}
+	if !uplink.Router.IsValid() || !uplink.Gateway.IsValid() {
+		k.add(at, "network.uplink needs both router and gateway, or neither")
+		return
+	}
+	for _, a := range []struct {
+		name string
+		Address
+	}{{"router", uplink.Router}, {"gateway", uplink.Gateway}} {
+		here := at.to(a.name)
+		if k.inside(here, a.Address, uplink.Network, "network.uplink.network") {
+			k.own(here, a.Address, here.String())
+		}
 	}
 }
 
@@ -326,6 +367,9 @@ func (k *checker) machine(at place, cluster string, m Machine) {
 		}
 	default:
 		k.add(at.to("role"), "%s has no role", name)
+	}
+	if m.Role != Worker && m.Role != "" && m.DataDiskGiB > 0 {
+		k.add(at.to("data_disk_gib"), "%s has a data_disk_gib, and only workers have one", name)
 	}
 	if tiered := m.Role == Block || m.Role == File; tiered && m.Tier == "" {
 		k.add(at.to("tier"), "%s has no tier", name)

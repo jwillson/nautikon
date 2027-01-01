@@ -27,8 +27,10 @@ type Site struct {
 		SSHKeys []string `yaml:"ssh_keys"`
 	} `yaml:"admin"`
 	Host struct {
-		SSH     string  `yaml:"ssh"`
-		Address Address `yaml:"address"`
+		SSH           string  `yaml:"ssh"`
+		Address       Address `yaml:"address"`
+		Images        string  `yaml:"images"`         // the folder for the machines' own disks
+		RDMAInterface string  `yaml:"rdma_interface"` // empty if there is none
 	} `yaml:"host"`
 	Network struct {
 		Machines Network `yaml:"machines"`
@@ -37,7 +39,11 @@ type Site struct {
 			Last  Address `yaml:"last"`
 		} `yaml:"dhcp"`
 		Storage Network `yaml:"storage"` // the zero value if there is none
-		Uplink  Network `yaml:"uplink"`  // the same
+		Uplink  struct {
+			Network Network `yaml:"network"` // the zero value if the site file has no uplink
+			Router  Address `yaml:"router"`  // the zero value if DHCP decides
+			Gateway Address `yaml:"gateway"` // the same
+		} `yaml:"uplink"`
 	} `yaml:"network"`
 	Services struct {
 		Gateway  Address            `yaml:"gateway"` // the zero value if the site has all its services
@@ -70,6 +76,7 @@ type Machine struct {
 	CPUs           Count   `yaml:"cpus"`
 	MemoryGiB      Count   `yaml:"memory_gib"`
 	SystemDiskGiB  Count   `yaml:"system_disk_gib"`
+	DataDiskGiB    Count   `yaml:"data_disk_gib"` // 0 if there is none; only for Worker
 	Disks          []Disk  `yaml:"disks"`
 }
 

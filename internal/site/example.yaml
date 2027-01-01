@@ -17,12 +17,15 @@ admin:
 host:
   ssh: admin@host.example.org
   address: 192.0.2.2  # its own address on the machines' network
+  images: /var/lib/nautikon  # the folder for the machines' own disks
+  rdma_interface: enp4s0  # optional: a network card that the machines share for storage, with SR-IOV
 
 network:
   machines: 192.0.2.0/24
   dhcp: {first: 192.0.2.150, last: 192.0.2.200}  # for machines while they are installed
   storage: 198.51.100.0/24  # optional: a second network, only for storage
-  uplink: 203.0.113.0/24  # optional: the network the host is on today
+  # The network the host is on today. Without router and gateway, its DHCP decides.
+  uplink: {network: 203.0.113.0/24, router: 203.0.113.1, gateway: 203.0.113.37}
 
 # What has to run before the first cluster. nautikon makes two machines for it.
 services:
@@ -89,6 +92,7 @@ clusters:
         storage_address: 198.51.100.65
         cpus: 8
         memory_gib: 32
-        system_disk_gib: 100
+        system_disk_gib: 60
+        data_disk_gib: 40  # optional: for volumes on the machine itself
         disks:
           - {path: /dev/disk/by-id/nvme-EXAMPLE_PLATFORM, data: erase}
