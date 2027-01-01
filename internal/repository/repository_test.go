@@ -85,20 +85,32 @@ func TestVariables(t *testing.T) {
 		"SITE_NETWORK":         "192.0.2.0/24",
 		"SITE_STORAGE_NETWORK": "198.51.100.0/24",
 
-		"SITE_MANAGEMENT_API":          "192.0.2.44",
-		"SITE_MANAGEMENT_PODS":         "198.18.0.0/18",
-		"SITE_MANAGEMENT_SERVICES":     "198.18.64.0/20",
-		"SITE_MANAGEMENT_ADDRESS_BOOT": "192.0.2.45",
+		"SITE_STORAGE_NETWORK_PODS_FIRST": "198.51.100.160",
+		"SITE_STORAGE_NETWORK_PODS_LAST":  "198.51.100.191",
+		"SITE_STORAGE_NETWORK_FIXED":      "198.51.100.192/29",
+
+		"SITE_MANAGEMENT_API":                 "192.0.2.44",
+		"SITE_MANAGEMENT_PODS":                "198.18.0.0/18",
+		"SITE_MANAGEMENT_SERVICES":            "198.18.64.0/20",
+		"SITE_MANAGEMENT_NODES":               "192.0.2.41,192.0.2.42,192.0.2.43",
+		"SITE_MANAGEMENT_ADDRESS_BOOT":        "192.0.2.45",
+		"SITE_MANAGEMENT_ADDRESS_FILES":       "192.0.2.46",
+		"SITE_MANAGEMENT_ADDRESS_BOOT_SOURCE": "192.0.2.47",
 
 		"SITE_STORAGE_API":                 "192.0.2.84",
 		"SITE_STORAGE_PODS":                "198.18.128.0/18",
 		"SITE_STORAGE_SERVICES":            "198.18.192.0/20",
+		"SITE_STORAGE_NODES":               "192.0.2.81,192.0.2.85,192.0.2.87,192.0.2.90",
+		"SITE_STORAGE_FILES_HOME":          "198.51.100.87",
 		"SITE_STORAGE_ADDRESS_S3":          "192.0.2.89",
 		"SITE_STORAGE_ADDRESS_SLURM_LOGIN": "192.0.2.94",
 
 		"SITE_PLATFORM_API":             "192.0.2.64",
 		"SITE_PLATFORM_PODS":            "198.19.0.0/18",
 		"SITE_PLATFORM_SERVICES":        "198.19.64.0/20",
+		"SITE_PLATFORM_NODES":           "192.0.2.61,192.0.2.65",
+		"SITE_PLATFORM_POOL_FIRST":      "192.0.2.70",
+		"SITE_PLATFORM_POOL_LAST":       "192.0.2.79",
 		"SITE_PLATFORM_ADDRESS_GATEWAY": "192.0.2.70",
 	}
 	if !maps.Equal(got, want) {
@@ -109,10 +121,10 @@ func TestVariables(t *testing.T) {
 // A release that needs the value must be refused, not get an empty one.
 func TestWhatASiteDoesNotHaveIsNoVariable(t *testing.T) {
 	s := example(t)
-	s.Network.Storage = site.Network{}
+	s.Network.Storage.Network = site.Network{}
 	s.Services.Keeper = site.Address{}
 	got := Variables(s)
-	for _, name := range []string{"SITE_STORAGE_NETWORK", "SITE_KEEPER"} {
+	for _, name := range []string{"SITE_STORAGE_NETWORK", "SITE_STORAGE_NETWORK_PODS_FIRST", "SITE_STORAGE_NETWORK_FIXED", "SITE_KEEPER"} {
 		if value, ok := got[name]; ok {
 			t.Errorf("%s is %q", name, value)
 		}

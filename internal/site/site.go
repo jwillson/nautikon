@@ -34,12 +34,13 @@ type Site struct {
 	} `yaml:"host"`
 	Network struct {
 		Machines Network `yaml:"machines"`
-		DHCP     struct {
-			First Address `yaml:"first"`
-			Last  Address `yaml:"last"`
-		} `yaml:"dhcp"`
-		Storage Network `yaml:"storage"` // the zero value if there is none
-		Uplink  struct {
+		DHCP     Range   `yaml:"dhcp"`
+		Storage  struct {
+			Network Network `yaml:"network"` // the zero value if there is none
+			Pods    Range   `yaml:"pods"`    // the same
+			Fixed   Network `yaml:"fixed"`   // the zero value if no pod has a fixed address
+		} `yaml:"storage"`
+		Uplink struct {
 			Network Network `yaml:"network"` // the zero value if the site file has no uplink
 			Router  Address `yaml:"router"`  // the zero value if DHCP decides
 			Gateway Address `yaml:"gateway"` // the same
@@ -59,11 +60,12 @@ type Site struct {
 
 // Cluster is one Kubernetes cluster.
 type Cluster struct {
-	API       Address            `yaml:"api"`
-	Pods      Network            `yaml:"pods"`
-	Services  Network            `yaml:"services"`
-	Addresses map[string]Address `yaml:"addresses"` // what it serves beside its machines
-	Machines  []Machine          `yaml:"machines"`
+	API           Address            `yaml:"api"`
+	Pods          Network            `yaml:"pods"`
+	Services      Network            `yaml:"services"`
+	LoadBalancers Range              `yaml:"load_balancers"` // the zero value if there is none
+	Addresses     map[string]Address `yaml:"addresses"`      // what it serves beside its machines
+	Machines      []Machine          `yaml:"machines"`
 }
 
 // Machine is one virtual machine.
@@ -97,7 +99,7 @@ func (s *Site) InOrder() []NamedCluster {
 	return []NamedCluster{
 		{"management", &s.Clusters.Management},
 		{storageCluster, &s.Clusters.Storage},
-		{"platform", &s.Clusters.Platform},
+		{platformCluster, &s.Clusters.Platform},
 	}
 }
 
@@ -106,7 +108,10 @@ func (s *Site) HostName() string {
 	return s.Host.SSH[strings.LastIndex(s.Host.SSH, "@")+1:]
 }
 
-const storageCluster = "storage"
+const (
+	storageCluster  = "storage"
+	platformCluster = "platform"
+)
 
 // MachineDisk is a disk with the name of the machine that gets it.
 type MachineDisk struct {

@@ -26,6 +26,9 @@ var (
 // result may have 63.
 const longestName = 51
 
+// In GiB. In the reference 40 filled up with images, and 60 was enough.
+const smallestSystemDisk = 60
+
 // place leads to a value in the file, such as clusters, platform, api.
 type place []any
 
@@ -45,6 +48,9 @@ type checker struct {
 	root     *yaml.Node
 	mistakes []mistake
 	claimed  map[netip.Addr]string // who has an address
+
+	onMachines, onStorage []reserved // in the two networks
+	fixed                 Network    // in the storage network
 }
 
 func (k *checker) add(at place, format string, args ...any) {
@@ -56,7 +62,7 @@ func check(s *Site, root *yaml.Node) []mistake {
 	k := &checker{Site: s, root: root, claimed: map[netip.Addr]string{}}
 	k.general()
 	k.networks()
-	k.dhcp()
+	k.ranges()
 	k.uplink()
 	k.services()
 	k.names()
@@ -108,7 +114,7 @@ func (k *checker) general() {
 		if !interfaces.MatchString(card) {
 			k.add(at, "%q is not the name of a network card, such as enp4s0", card)
 		}
-		if !k.Network.Storage.IsValid() {
+		if !k.Network.Storage.Network.IsValid() {
 			k.add(at, "%s is there, and network.storage is missing", at)
 		}
 	}
@@ -132,7 +138,7 @@ func (k *checker) networks() {
 	}
 	all := []network{
 		{place{"network", "machines"}, k.Network.Machines},
-		{place{"network", "storage"}, k.Network.Storage},
+		{place{"network", "storage", "network"}, k.Network.Storage.Network},
 		{place{"network", "uplink", "network"}, k.Network.Uplink.Network},
 	}
 	if !k.Network.Machines.IsValid() {
@@ -158,17 +164,67 @@ func (k *checker) networks() {
 	}
 }
 
-func (k *checker) dhcp() {
-	at := place{"network", "dhcp"}
-	first, last := k.Network.DHCP.First, k.Network.DHCP.Last
-	if !first.IsValid() || !last.IsValid() {
-		k.add(at, "network.dhcp needs first and last")
+// reserved is a range from which something else hands out addresses.
+type reserved struct {
+	name string
+	Range
+}
+
+func (k *checker) ranges() {
+	machines := k.Network.Machines
+	k.onMachines = k.reserve(nil, place{"network", "dhcp"}, "the DHCP range", k.Network.DHCP, machines, "network.machines")
+	for _, c := range k.InOrder() {
+		at := place{"clusters", c.Name, "load_balancers"}
+		if c.LoadBalancers != (Range{}) {
+			k.onMachines = k.reserve(k.onMachines, at, at.String(), c.LoadBalancers, machines, "network.machines")
+		} else if c.Name == platformCluster {
+			k.add(at, "%s is missing", at)
+		}
+	}
+
+	storage := k.Network.Storage
+	if !storage.Network.IsValid() {
+		if storage.Pods != (Range{}) || storage.Fixed.IsValid() {
+			k.add(place{"network", "storage"}, "network.storage.network is missing")
+		}
 		return
 	}
-	inside := k.inside(at.to("first"), first, k.Network.Machines, "network.machines")
-	if k.inside(at.to("last"), last, k.Network.Machines, "network.machines") && inside && last.Less(first.Addr) {
-		k.add(at, "the DHCP range ends before it starts")
+	at := place{"network", "storage", "pods"}
+	k.onStorage = k.reserve(nil, at, at.String(), storage.Pods, storage.Network, "network.storage.network")
+	if !storage.Fixed.IsValid() {
+		return
 	}
+	at = place{"network", "storage", "fixed"}
+	if !storage.Network.Contains(storage.Fixed.Addr()) || storage.Fixed.Bits() <= storage.Network.Bits() {
+		k.add(at, "%s is not a part of network.storage.network, %s", storage.Fixed, storage.Network)
+		return
+	}
+	if k.Network.Storage.Fixed.Contains(storage.Pods.First.Addr) || storage.Pods.Contains(Address{storage.Fixed.Addr()}) {
+		k.add(at, "%s overlaps with network.storage.pods", at)
+	}
+	k.fixed = storage.Fixed
+}
+
+// reserve checks a range and adds it to the others in the same network.
+func (k *checker) reserve(others []reserved, at place, name string, r Range, n Network, network string) []reserved {
+	if !r.IsValid() {
+		k.add(at, "%s needs first and last", at)
+		return others
+	}
+	first, last := k.inside(at.to("first"), r.First, n, network), k.inside(at.to("last"), r.Last, n, network)
+	if !first || !last {
+		return others
+	}
+	if r.Last.Less(r.First.Addr) {
+		k.add(at, "%s ends before it starts", name)
+		return others
+	}
+	for _, other := range others {
+		if r.overlaps(other.Range) {
+			k.add(at, "%s overlaps with %s", name, other.name)
+		}
+	}
+	return append(others, reserved{name, r})
 }
 
 func (k *checker) uplink() {
@@ -218,11 +274,17 @@ func (k *checker) claim(at place, a Address, owner string) {
 	if !k.inside(at, a, k.Network.Machines, "network.machines") {
 		return
 	}
-	first, last := k.Network.DHCP.First, k.Network.DHCP.Last
-	if first.IsValid() && last.IsValid() && first.Compare(a.Addr) <= 0 && a.Compare(last.Addr) <= 0 {
-		k.add(at, "%s is in the DHCP range, so another machine could get it", a)
-	}
+	k.free(at, a, k.onMachines)
 	k.own(at, a, owner)
+}
+
+// free reports an address that something else could hand out.
+func (k *checker) free(at place, a Address, ranges []reserved) {
+	for _, r := range ranges {
+		if r.Contains(a) {
+			k.add(at, "%s is in %s, so something else could get it", a, r.name)
+		}
+	}
 }
 
 func (k *checker) own(at place, a Address, owner string) {
@@ -311,7 +373,15 @@ func (k *checker) cluster(c NamedCluster) {
 		if !label.MatchString(name) {
 			k.add(here, "%q can't be the name of an address: use small letters, digits and -", name)
 		}
-		k.required(here, c.Addresses[name])
+		a := c.Addresses[name]
+		switch {
+		case !a.IsValid() || !c.LoadBalancers.IsValid() || c.LoadBalancers.Last.Less(c.LoadBalancers.First.Addr):
+			k.required(here, a)
+		case !c.LoadBalancers.Contains(a):
+			k.add(here, "%s is not in %s, where its service gets it from", a, at.to("load_balancers"))
+		default:
+			k.own(here, a, here.String())
+		}
 	}
 
 	controlPlanes := 0
@@ -341,9 +411,13 @@ func (k *checker) machine(at place, cluster string, m Machine) {
 	}
 	if m.StorageAddress.IsValid() {
 		here := at.to("storage_address")
-		if !k.Network.Storage.IsValid() {
+		if !k.Network.Storage.Network.IsValid() {
 			k.add(here, "%s has a storage_address, and network.storage is missing", name)
-		} else if k.inside(here, m.StorageAddress, k.Network.Storage, "network.storage") {
+		} else if k.inside(here, m.StorageAddress, k.Network.Storage.Network, "network.storage.network") {
+			k.free(here, m.StorageAddress, k.onStorage)
+			if k.fixed.IsValid() && k.fixed.Contains(m.StorageAddress.Addr) {
+				k.add(here, "%s is in network.storage.fixed, so something else could get it", m.StorageAddress)
+			}
 			k.own(here, m.StorageAddress, "the storage_address of "+name)
 		}
 	}
@@ -366,6 +440,9 @@ func (k *checker) machine(at place, cluster string, m Machine) {
 			k.add(at.to("memory_gib"), "%s has 1 GiB of memory, and kubeadm wants 1700 MiB for a control plane", name)
 		}
 	case Worker:
+		if cluster == platformCluster && m.SystemDiskGiB > 0 && m.SystemDiskGiB < smallestSystemDisk {
+			k.add(at.to("system_disk_gib"), "%s has a system disk of %d GiB, and the images on a platform worker need %d", name, m.SystemDiskGiB, smallestSystemDisk)
+		}
 	case Block, File, Object:
 		if cluster != storageCluster {
 			k.add(at.to("role"), "only the storage cluster has machines with the role %s", m.Role)
@@ -378,6 +455,9 @@ func (k *checker) machine(at place, cluster string, m Machine) {
 	}
 	if tiered := m.Role == Block || m.Role == File; tiered && m.Tier == "" {
 		k.add(at.to("tier"), "%s has no tier", name)
+	} else if tiered && !label.MatchString(m.Tier) {
+		// It becomes a part of a variable's name.
+		k.add(at.to("tier"), "%q can't be the name of a tier: use small letters, digits and -", m.Tier)
 	} else if !tiered && m.Tier != "" {
 		k.add(at.to("tier"), "%s has a tier, and only block and file machines have a tier", name)
 	}
@@ -390,12 +470,22 @@ func (k *checker) tiers(at place, machines []Machine) {
 		role Role
 	}
 	has := map[half]bool{}
+	server := map[string]string{} // the file machine, by tier
 	for _, m := range machines {
 		has[half{m.Tier, m.Role}] = true
 	}
 	for i, m := range machines {
 		if m.Tier == "" {
 			continue
+		}
+		if m.Role == File {
+			if server[m.Tier] != "" {
+				k.add(at.to(i, "tier"), "the tier %s has a file machine already, %s", m.Tier, server[m.Tier])
+			}
+			server[m.Tier] = m.Name
+			if !m.StorageAddress.IsValid() {
+				k.add(at.to(i, "storage_address"), "%s has no storage_address, and it serves files there", m.Name)
+			}
 		}
 		if m.Role == Block && !has[half{m.Tier, File}] {
 			k.add(at.to(i, "tier"), "the tier %s has no file machine", m.Tier)

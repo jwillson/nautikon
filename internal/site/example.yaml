@@ -23,7 +23,10 @@ host:
 network:
   machines: 192.0.2.0/24
   dhcp: {first: 192.0.2.150, last: 192.0.2.200}  # for machines while they are installed
-  storage: 198.51.100.0/24  # optional: a second network, only for storage
+  storage:  # optional: a second network, only for storage
+    network: 198.51.100.0/24
+    pods: {first: 198.51.100.160, last: 198.51.100.191}  # for pods that use it. Machines stay outside
+    fixed: 198.51.100.192/29  # optional: for pods that always have the same address
   # The network the host is on today. Without router and gateway, its DHCP decides.
   uplink: {network: 203.0.113.0/24, router: 203.0.113.1, gateway: 203.0.113.37}
 
@@ -43,7 +46,7 @@ clusters:
     api: 192.0.2.44
     pods: 198.18.0.0/18
     services: 198.18.64.0/20
-    addresses: {boot: 192.0.2.45}  # what the cluster serves beside its machines
+    addresses: {boot: 192.0.2.45, files: 192.0.2.46, boot-source: 192.0.2.47}  # what the cluster serves beside its machines
     machines:
       - {name: management-0, role: control-plane, address: 192.0.2.41, cpus: 4, memory_gib: 8, system_disk_gib: 40}
       - {name: management-1, role: control-plane, address: 192.0.2.42, cpus: 4, memory_gib: 8, system_disk_gib: 40}
@@ -83,7 +86,8 @@ clusters:
     api: 192.0.2.64
     pods: 198.19.0.0/18
     services: 198.19.64.0/20
-    addresses: {gateway: 192.0.2.70}
+    load_balancers: {first: 192.0.2.70, last: 192.0.2.79}  # what services can get
+    addresses: {gateway: 192.0.2.70}  # from that range
     machines:
       - {name: platform-0, role: control-plane, address: 192.0.2.61, cpus: 4, memory_gib: 8, system_disk_gib: 40}
       - name: platform-worker-0

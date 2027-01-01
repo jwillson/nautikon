@@ -48,6 +48,24 @@ func (n *Network) UnmarshalText(text []byte) error {
 	return nil
 }
 
+// Range is a row of addresses, with the first and the last one.
+type Range struct {
+	First Address `yaml:"first"`
+	Last  Address `yaml:"last"`
+}
+
+// IsValid tells if the range has both ends.
+func (r Range) IsValid() bool { return r.First.IsValid() && r.Last.IsValid() }
+
+// Contains tells if the address is in the range.
+func (r Range) Contains(a Address) bool {
+	return r.IsValid() && r.First.Compare(a.Addr) <= 0 && a.Compare(r.Last.Addr) <= 0
+}
+
+func (r Range) overlaps(other Range) bool {
+	return r.IsValid() && other.IsValid() && r.First.Compare(other.Last.Addr) <= 0 && other.First.Compare(r.Last.Addr) <= 0
+}
+
 // Count is a whole number above 0.
 type Count int
 

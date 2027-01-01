@@ -37,19 +37,38 @@ func Variables(s *site.Site) map[string]string {
 	if s.Services.Keeper.IsValid() {
 		values["SITE_KEEPER"] = s.Services.Keeper.String()
 	}
-	if s.Network.Storage.IsValid() {
-		values["SITE_STORAGE_NETWORK"] = s.Network.Storage.String()
+	if storage := s.Network.Storage; storage.Network.IsValid() {
+		values["SITE_STORAGE_NETWORK"] = storage.Network.String()
+		addRange(values, "SITE_STORAGE_NETWORK_PODS", storage.Pods)
+		if storage.Fixed.IsValid() {
+			values["SITE_STORAGE_NETWORK_FIXED"] = storage.Fixed.String()
+		}
 	}
 	for _, c := range s.InOrder() {
 		cluster := "SITE_" + variable(c.Name) + "_"
 		values[cluster+"API"] = c.API.String()
 		values[cluster+"PODS"] = c.Pods.String()
 		values[cluster+"SERVICES"] = c.Services.String()
+		addRange(values, cluster+"POOL", c.LoadBalancers)
+		nodes := make([]string, len(c.Machines))
+		for i, m := range c.Machines {
+			nodes[i] = m.Address.String()
+			if m.Role == site.File {
+				values[cluster+"FILES_"+variable(m.Tier)] = m.StorageAddress.String()
+			}
+		}
+		values[cluster+"NODES"] = strings.Join(nodes, ",")
 		for name, address := range c.Addresses {
 			values[cluster+"ADDRESS_"+variable(name)] = address.String()
 		}
 	}
 	return values
+}
+
+func addRange(values map[string]string, name string, r site.Range) {
+	if r.IsValid() {
+		values[name+"_FIRST"], values[name+"_LAST"] = r.First.String(), r.Last.String()
+	}
 }
 
 func variable(name string) string {

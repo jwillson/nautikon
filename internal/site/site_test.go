@@ -80,13 +80,13 @@ func TestMistakes(t *testing.T) {
 		// Networks.
 		{"pods overlap with machines", "pods: 198.19.0.0/18", "pods: 192.0.0.0/16", 0, "192.0.0.0/16, overlaps with"},
 		{"pods of two clusters overlap", "pods: 198.19.0.0/18", "pods: 198.18.128.0/18", 0, "clusters.platform.pods, 198.18.128.0/18, overlaps with clusters.storage.pods, 198.18.128.0/18"},
-		{"storage overlaps with uplink", "{network: 203.0.113.0/24, router: 203.0.113.1, gateway: 203.0.113.37}", "{network: 198.51.0.0/16}", 0, "network.uplink.network, 198.51.0.0/16, overlaps with network.storage"},
+		{"storage overlaps with uplink", "{network: 203.0.113.0/24, router: 203.0.113.1, gateway: 203.0.113.37}", "{network: 198.51.0.0/16}", 0, "network.uplink.network, 198.51.0.0/16, overlaps with network.storage.network"},
 
 		// Addresses.
 		{"address claimed twice", "address: 192.0.2.65", "address: 192.0.2.90", 0, "192.0.2.90 is already the address of storage-object-0"},
 		{"machine with the gateway's address", "address: 192.0.2.65", "address: 192.0.2.1", 0, "192.0.2.1 is already services.gateway"},
 		{"API address of a machine", "api: 192.0.2.64", "api: 192.0.2.41", 0, "192.0.2.41 is already the address of management-0"},
-		{"served address of the host", "{gateway: 192.0.2.70}", "{gateway: 192.0.2.2}", 0, "192.0.2.2 is already host.address"},
+		{"served address of the host", "{s3: 192.0.2.89}", "{s3: 192.0.2.2}", 0, "192.0.2.2 is already host.address"},
 		{"storage address claimed twice", "storage_address: 198.51.100.65", "storage_address: 198.51.100.85", 0, "198.51.100.85 is already the storage_address of storage-block-0"},
 		{"API address in the DHCP range", "api: 192.0.2.64", "api: 192.0.2.150", 0, "192.0.2.150 is in the DHCP range"},
 		{"machine at the end of the DHCP range", "address: 192.0.2.65", "address: 192.0.2.200", 0, "192.0.2.200 is in the DHCP range"},
@@ -110,10 +110,28 @@ func TestMistakes(t *testing.T) {
 
 		{"bad name of an address", "{s3: 192.0.2.89}", "{s_3: 192.0.2.89}", 0, `"s_3" can't be the name of an address`},
 
+		// Ranges.
+		{"no range for load balancers", "    load_balancers: {first: 192.0.2.70, last: 192.0.2.79}", "    #", -4, "clusters.platform.load_balancers is missing"},
+		{"range backwards", "{first: 192.0.2.70, last: 192.0.2.79}", "{first: 192.0.2.70, last: 192.0.2.69}", 0, "clusters.platform.load_balancers ends before it starts"},
+		{"half a range", "{first: 192.0.2.70, last: 192.0.2.79}", "{first: 192.0.2.70}", 0, "clusters.platform.load_balancers needs first and last"},
+		{"load balancers over a machine", "last: 192.0.2.79", "last: 192.0.2.81", -28, "192.0.2.81 is in clusters.platform.load_balancers, so something else could get it"},
+		{"served address outside its range", "{gateway: 192.0.2.70}", "{gateway: 192.0.2.69}", 0, "192.0.2.69 is not in clusters.platform.load_balancers"},
+		{"storage pods over a machine", "{first: 198.51.100.160,", "{first: 198.51.100.87,", 47, "198.51.100.87 is in network.storage.pods, so something else could get it"},
+		{"machine with a pod's fixed address", "storage_address: 198.51.100.65", "storage_address: 198.51.100.193", 0, "198.51.100.193 is in network.storage.fixed, so something else could get it"},
+		{"fixed addresses elsewhere", "fixed: 198.51.100.192/29", "fixed: 203.0.113.192/29", 0, "203.0.113.192/29 is not a part of network.storage.network, 198.51.100.0/24"},
+		{"fixed addresses over the pods", "fixed: 198.51.100.192/29", "fixed: 198.51.100.184/29", 0, "network.storage.fixed overlaps with network.storage.pods"},
+		{"no range for storage pods", "    pods: {first: 198.51.100.160, last: 198.51.100.191}", "    #", -2, "network.storage.pods needs first and last"},
+
+		// What a tier needs.
+		{"file machine without a storage address", "address: 192.0.2.87, storage_address: 198.51.100.87", "address: 192.0.2.87", 0, "storage-file-0 has no storage_address, and it serves files there"},
+
+		// 40 GiB was too small for the images, and 60 was enough.
+		{"small system disk", "system_disk_gib: 60", "system_disk_gib: 40", 0, "platform-worker-0 has a system disk of 40 GiB, and the images on a platform worker need 60"},
+
 		// Disks.
 		{"disk claimed twice", "by-id/nvme-EXAMPLE_PLATFORM", "by-id/ata-EXAMPLE_HOME_1", 0, "ata-EXAMPLE_HOME_1 already belongs to storage-block-0"},
 		{"partition of a claimed disk", "by-id/nvme-EXAMPLE_PLATFORM", "by-id/ata-EXAMPLE_HOME_1-part2", 0, "is a part of /dev/disk/by-id/ata-EXAMPLE_HOME_1, which belongs to storage-block-0"},
-		{"disk of a claimed partition", "by-id/ata-EXAMPLE_HOME_1", "by-id/nvme-EXAMPLE_PLATFORM-part1", 28, "nvme-EXAMPLE_PLATFORM has a part, /dev/disk/by-id/nvme-EXAMPLE_PLATFORM-part1, which belongs to storage-block-0"},
+		{"disk of a claimed partition", "by-id/ata-EXAMPLE_HOME_1", "by-id/nvme-EXAMPLE_PLATFORM-part1", 29, "nvme-EXAMPLE_PLATFORM has a part, /dev/disk/by-id/nvme-EXAMPLE_PLATFORM-part1, which belongs to storage-block-0"},
 		{"name that can move", "/dev/disk/by-id/nvme-EXAMPLE_PLATFORM", "/dev/nvme0n1", 0, `"/dev/nvme0n1" can name another disk after a restart`},
 		{"path out of by-id", "by-id/nvme-EXAMPLE_PLATFORM", "by-id/../../sda", 0, "can name another disk after a restart"},
 		{"nothing said about the data", "ata-EXAMPLE_OBJECT, data: erase", "ata-EXAMPLE_OBJECT", 0, "say what happens to the data on /dev/disk/by-id/ata-EXAMPLE_OBJECT"},
@@ -122,7 +140,6 @@ func TestMistakes(t *testing.T) {
 
 		// Clusters.
 		{"two control planes", "management-2, role: control-plane", "management-2, role: worker", -3, "clusters.management has 2 control planes: use 1, 3 or 5"},
-		{"no control plane", "platform-0, role: control-plane", "platform-0, role: worker", -1, "clusters.platform has no control plane"},
 		{"small control plane", "192.0.2.61, cpus: 4", "192.0.2.61, cpus: 1", 0, "platform-0 has 1 CPU, and kubeadm wants 2 for a control plane"},
 		{"tier on a worker", "role: worker\n", "role: worker\n        tier: home\n", 1, "only block and file machines have a tier"},
 
@@ -131,7 +148,7 @@ func TestMistakes(t *testing.T) {
 		{"existing service without a place", "  # What the site has already", "  existing: {dns: }\n  # What the site has already", 0, "services.existing.dns doesn't say where it is"},
 		{"gateway missing", "  gateway: 192.0.2.1  #", "  #", -1, "services.gateway is missing"},
 		{"keeper missing", "  keeper: 192.0.2.12  #", "  #", -2, "services.keeper is missing"},
-		{"machine with the address of the site's DNS", "  # What the site has already", "  existing: {dns: 192.0.2.65}\n  # What the site has already", 58, "192.0.2.65 is already services.existing.dns"},
+		{"machine with the address of the site's DNS", "  # What the site has already", "  existing: {dns: 192.0.2.65}\n  # What the site has already", 59, "192.0.2.65 is already services.existing.dns"},
 		{"gateway that nothing needs", "  # What the site has already", "  existing: {router: 192.0.2.3, dhcp: 192.0.2.3, dns: 192.0.2.3, time: 192.0.2.3, git: 'ssh://git.example.org/a', images: 'http://images.example.org'}\n  # What the site has already", -2, "the site has every service of the gateway, so leave out services.gateway"},
 	}
 	for _, test := range tests {
@@ -154,19 +171,36 @@ func TestMistakes(t *testing.T) {
 	}
 }
 
+const storageNetwork = `  storage:  # optional: a second network, only for storage
+    network: 198.51.100.0/24
+    pods: {first: 198.51.100.160, last: 198.51.100.191}  # for pods that use it. Machines stay outside
+    fixed: 198.51.100.192/29  # optional: for pods that always have the same address
+`
+
 // One change can make several things wrong.
 func TestMistakesThatComeTogether(t *testing.T) {
 	tests := []struct{ name, old, new, want string }{
-		{"no storage network", "  storage: 198.51.100.0/24", "  #", `21: host.rdma_interface is there, and network.storage is missing
-65: storage-block-0 has a storage_address, and network.storage is missing
-72: storage-file-0 has a storage_address, and network.storage is missing
+		{"no storage network", storageNetwork, "", `21: host.rdma_interface is there, and network.storage is missing
+64: storage-block-0 has a storage_address, and network.storage is missing
+71: storage-file-0 has a storage_address, and network.storage is missing
 92: platform-worker-0 has a storage_address, and network.storage is missing`},
-		{"storage role in another cluster", "role: worker\n", "role: object\n", `90: only the storage cluster has machines with the role object
-96: platform-worker-0 has a data_disk_gib, and only workers have one`},
-		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `63: the tier home has no file machine
-72: the tier scratch has no block machine`},
-		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `61: storage-block-0 has no tier
-71: the tier home has no block machine`},
+		{"storage role in another cluster", "role: worker\n", "role: object\n", `94: only the storage cluster has machines with the role object
+100: platform-worker-0 has a data_disk_gib, and only workers have one`},
+		{"load balancers over DHCP", "last: 192.0.2.79", "last: 192.0.2.160", `56: 192.0.2.84 is in clusters.platform.load_balancers, so something else could get it
+59: 192.0.2.89 is in clusters.platform.load_balancers, so something else could get it
+61: 192.0.2.81 is in clusters.platform.load_balancers, so something else could get it
+67: 192.0.2.85 is in clusters.platform.load_balancers, so something else could get it
+75: 192.0.2.87 is in clusters.platform.load_balancers, so something else could get it
+78: 192.0.2.90 is in clusters.platform.load_balancers, so something else could get it
+89: clusters.platform.load_balancers overlaps with the DHCP range`},
+		{"no control plane", "platform-0, role: control-plane", "platform-0, role: worker", `91: clusters.platform has no control plane
+92: platform-0 has a system disk of 40 GiB, and the images on a platform worker need 60`},
+		{"two file machines of one tier", "name: storage-0, role: control-plane", "name: storage-0, role: file, tier: home, storage_address: 198.51.100.81", `60: clusters.storage has no control plane
+75: the tier home has a file machine already, storage-0`},
+		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `66: the tier home has no file machine
+75: the tier scratch has no block machine`},
+		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `64: storage-block-0 has no tier
+74: the tier home has no block machine`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -179,11 +213,18 @@ func TestMistakesThatComeTogether(t *testing.T) {
 }
 
 func TestRDMANeedsAStorageNetwork(t *testing.T) {
-	text, _ := change(t, string(Example), "  storage: 198.51.100.0/24", "  #")
+	text, _ := change(t, string(Example), storageNetwork, "")
 	_, err := read(t, text)
 	const want = "host.rdma_interface is there, and network.storage is missing"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("got %v, want %s", err, want)
+	}
+}
+
+func TestATierHasAPlainName(t *testing.T) {
+	_, err := read(t, strings.ReplaceAll(string(Example), "tier: home", "tier: Home_1"))
+	if err == nil || strings.Count(err.Error(), `"Home_1" can't be the name of a tier`) != 2 {
+		t.Errorf("got %v", err)
 	}
 }
 
