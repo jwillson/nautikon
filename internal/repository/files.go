@@ -20,7 +20,7 @@ type object = map[string]any
 
 // writeSite writes what belongs to the site. What fits in one value is a
 // variable. The rest are whole files, which directories of the release read.
-func writeSite(dir string, s *site.Site, values map[string]string) error {
+func writeSite(dir string, s *site.Site, values map[string]string, secrets map[string][]byte) error {
 	files := map[string][]object{
 		"site/kustomization.yaml": {{
 			"apiVersion": "kustomize.config.k8s.io/v1beta1",
@@ -62,6 +62,9 @@ func writeSite(dir string, s *site.Site, values map[string]string) error {
 			text.Write(data)
 		}
 		plain[name] = text.String()
+	}
+	for name, data := range secrets {
+		plain[name] = string(data)
 	}
 	for name, text := range plain {
 		path := filepath.Join(dir, filepath.FromSlash(name))

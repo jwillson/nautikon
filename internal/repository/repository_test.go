@@ -52,6 +52,12 @@ func release(t *testing.T, files map[string]string) string {
 	return dir
 }
 
+// write makes the repository without secrets.
+func write(s *site.Site, release, to string) error {
+	_, err := Write(s, release, nil, to)
+	return err
+}
+
 // files returns every file in a folder.
 func files(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -170,7 +176,7 @@ func TestWriteCopiesTheReleaseAndAddsTheSite(t *testing.T) {
 	}
 	to := filepath.Join(t.TempDir(), "repository")
 	s := example(t)
-	if err := Write(s, from, to); err != nil {
+	if err := write(s, from, to); err != nil {
 		t.Fatal(err)
 	}
 	got := files(t, to)
@@ -215,7 +221,7 @@ func TestTwoSitesShareNoValue(t *testing.T) {
 	var written []map[string]string
 	for _, s := range sites {
 		to := filepath.Join(t.TempDir(), "repository")
-		if err := Write(s, from, to); err != nil {
+		if err := write(s, from, to); err != nil {
 			t.Fatal(err)
 		}
 		written = append(written, files(t, to))
@@ -254,7 +260,7 @@ func TestAReleaseThatNeedsMoreThanTheSiteHas(t *testing.T) {
 		"platform/d.md":   "Use ${SITE_ANYTHING}.\n",
 	})
 	to := filepath.Join(t.TempDir(), "repository")
-	err := Write(example(t), from, to)
+	err := write(example(t), from, to)
 	const want = `platform/a.yaml:3: the release needs SITE_NTP, and the site file gives no such value
 platform/b.conf:2: the release needs SITE_KEEPERS, and the site file gives no such value`
 	if err == nil || err.Error() != want {
@@ -267,7 +273,7 @@ platform/b.conf:2: the release needs SITE_KEEPERS, and the site file gives no su
 
 func TestWriteNeverTouchesAFolderThatIsThere(t *testing.T) {
 	to := t.TempDir()
-	err := Write(example(t), release(t, nil), to)
+	err := write(example(t), release(t, nil), to)
 	if err == nil || !strings.Contains(err.Error(), "exists already") {
 		t.Errorf("got %v", err)
 	}
@@ -277,7 +283,7 @@ func TestWriteNeverTouchesAFolderThatIsThere(t *testing.T) {
 }
 
 func TestAFolderThatIsNoRelease(t *testing.T) {
-	err := Write(example(t), t.TempDir(), filepath.Join(t.TempDir(), "repository"))
+	err := write(example(t), t.TempDir(), filepath.Join(t.TempDir(), "repository"))
 	if err == nil || !strings.Contains(err.Error(), "has no folder clusters, so it is not a release") {
 		t.Errorf("got %v", err)
 	}
@@ -292,7 +298,7 @@ func TestALinkIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := t.TempDir()
-	err := Write(example(t), from, filepath.Join(parent, "repository"))
+	err := write(example(t), from, filepath.Join(parent, "repository"))
 	if err == nil || !strings.Contains(err.Error(), "platform/link is not an ordinary file") {
 		t.Errorf("got %v", err)
 	}
@@ -310,7 +316,7 @@ func TestAScriptStaysExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	to := filepath.Join(t.TempDir(), "repository")
-	if err := Write(example(t), from, to); err != nil {
+	if err := write(example(t), from, to); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]bool{"gate.sh": true, "a.yaml": false} {
@@ -328,7 +334,7 @@ func TestAScriptStaysExecutable(t *testing.T) {
 func written(t *testing.T, s *site.Site, name string) string {
 	t.Helper()
 	to := filepath.Join(t.TempDir(), "repository")
-	if err := Write(s, release(t, nil), to); err != nil {
+	if err := write(s, release(t, nil), to); err != nil {
 		t.Fatal(err)
 	}
 	text, ok := strings.CutPrefix(files(t, to)[name], header)
@@ -421,7 +427,7 @@ func TestPeople(t *testing.T) {
 	s := example(t)
 	s.Users = append(s.Users, site.User{Name: "bob", UID: 2002})
 	to := filepath.Join(t.TempDir(), "repository")
-	if err := Write(s, release(t, nil), to); err != nil {
+	if err := write(s, release(t, nil), to); err != nil {
 		t.Fatal(err)
 	}
 	got := files(t, to)
@@ -442,7 +448,7 @@ func TestPeople(t *testing.T) {
 	// The release goes through the list, so no users is an empty list.
 	s.Users = nil
 	to = filepath.Join(t.TempDir(), "repository")
-	if err := Write(s, release(t, nil), to); err != nil {
+	if err := write(s, release(t, nil), to); err != nil {
 		t.Fatal(err)
 	}
 	if text := files(t, to)["site/platform/users.json"]; text != "[]\n" {
@@ -452,7 +458,7 @@ func TestPeople(t *testing.T) {
 
 func TestThePlaceForWhatTheSiteAdds(t *testing.T) {
 	to := filepath.Join(t.TempDir(), "repository")
-	if err := Write(example(t), release(t, nil), to); err != nil {
+	if err := write(example(t), release(t, nil), to); err != nil {
 		t.Fatal(err)
 	}
 	text := files(t, to)["own/platform/kustomization.yaml"]
@@ -494,7 +500,7 @@ func TestTheAddressOfAnotherSiteStaysBehind(t *testing.T) {
 	const name = "clusters/platform/seed/gitrepository.yaml"
 	from := release(t, map[string]string{name: "url: ssh://git@other.example.net/a.git\n", "clusters/platform/seed/root-kustomization.yaml": "a: 1\n"})
 	to := filepath.Join(t.TempDir(), "repository")
-	if err := Write(example(t), from, to); err != nil {
+	if err := write(example(t), from, to); err != nil {
 		t.Fatal(err)
 	}
 	got := files(t, to)
@@ -506,12 +512,31 @@ func TestTheAddressOfAnotherSiteStaysBehind(t *testing.T) {
 	}
 }
 
+func TestTheSecretsAndWhatIsStillMissing(t *testing.T) {
+	from := release(t, map[string]string{
+		"platform/a/kustomization.yaml": "# - ../../site/platform/comment.yaml\nresources:\n  - ../../site/storage/san-ca.sops.yaml\n  - ../../site/storage/volumes.yaml\n  - ../other/a.yaml\n",
+		"platform/b/kustomization.yaml": "files:\n  - ca.crt=../../site/platform/unsealer-ca.crt\n  - x=../../site/platform/unsealer-ca.crt\n  - ../../site/management/bmc-ca.crt\n",
+		"platform/c/README.md":          "See ../../site/platform/readme.txt\n",
+	})
+	to := filepath.Join(t.TempDir(), "repository")
+	missing, err := Write(example(t), from, map[string][]byte{"site/storage/san-ca.sops.yaml": []byte("encrypted")}, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := files(t, to)["site/storage/san-ca.sops.yaml"]; got != "encrypted" {
+		t.Errorf("got %q", got)
+	}
+	if want := []string{"site/management/bmc-ca.crt", "site/platform/unsealer-ca.crt"}; !slices.Equal(missing, want) {
+		t.Errorf("missing %v, want %v", missing, want)
+	}
+}
+
 func TestAReleaseWithoutACluster(t *testing.T) {
 	from := release(t, nil)
 	if err := os.Remove(filepath.Join(from, "clusters", "storage")); err != nil {
 		t.Fatal(err)
 	}
-	err := Write(example(t), from, filepath.Join(t.TempDir(), "repository"))
+	err := write(example(t), from, filepath.Join(t.TempDir(), "repository"))
 	if err == nil || !strings.Contains(err.Error(), "has no folder clusters/storage, so it is not a release") {
 		t.Errorf("got %v", err)
 	}

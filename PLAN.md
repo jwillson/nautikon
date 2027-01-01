@@ -135,10 +135,10 @@ Each stops for the maintainer to look.
 |---|---|---|
 | 0 | In vibe-cluster: Cluster API builds a throwaway cluster from a ktistes image with Kubernetes 1.38, then the platform cluster | The reference's own gates pass, for every service |
 | 1 | Site file and checks (N1, N2). Changes nothing on any machine | The whole reference described in one site file; each planted conflict is refused |
-| 2 | The site's repository (N13) | Two sites with different values are generated, and neither holds a value of the other or of the reference |
+| 2 | The site's repository (N13), and the secrets it can't start without (a part of N10) | Two sites with different values are generated, and neither holds a value of the other or of the reference |
 | 3 | Service machines and management cluster (N3, N5, N7, N8, N12) | One command on an empty host. Killed halfway, a second run finishes it |
 | 4 | Storage and platform clusters (N4, N6) | The reference's gates pass. Every step a person takes is counted, planned or not |
-| 5 | Teardown, backup, secrets, release (N9, N10, N11, N14) | Everything is destroyed, then rebuilt from a downloaded release and a backup. |
+| 5 | Teardown, backup, the rest of the secrets, release (N9, N10, N11, N14) | Everything is destroyed, then rebuilt from a downloaded release and a backup. |
 | 6 | The stranger's test | A host that has never run the lab, with only the release and its documentation |
 
 Layout, lint rules, CI and releases follow the proposal shared by the five tools, once approved.

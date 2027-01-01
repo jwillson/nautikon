@@ -2,12 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"testing"
 
+	program "github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/site"
 )
 
@@ -104,6 +106,71 @@ func TestRenderWritesTheRepository(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(to, "site", "site.yaml")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestRenderSaysWhatIsStillMissing(t *testing.T) {
+	dir := t.TempDir()
+	path, release, to := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "release"), filepath.Join(dir, "repository")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform/a"} {
+		if err := os.MkdirAll(filepath.Join(release, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const needs = "resources: [../../site/storage/san-ca.sops.yaml]\n"
+	if err := os.WriteFile(filepath.Join(release, "platform", "a", "kustomization.yaml"), []byte(needs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := run(t, "render", "--site", path, "--release", release, "--to", to)
+	const want = `
+These files are still missing, and what reads them can't start:
+  site/storage/san-ca.sops.yaml
+`
+	if code != 0 || !strings.HasSuffix(stdout, want) {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestRenderWithTheWrongSecrets(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "site.yaml")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := run(t, "render", "--site", path, "--release", dir, "--secrets", filepath.Join(dir, "none"), "--to", filepath.Join(dir, "repository"))
+	if code != 1 || !strings.Contains(stderr, "has no secrets yet: make them with nautikon secrets") {
+		t.Errorf("code %d, %s", code, stderr)
+	}
+}
+
+func TestSecretsSaysWhatItMade(t *testing.T) {
+	if err := program.Run(t.Context(), program.Cmd{Args: []string{"sops", "--version"}}); errors.Is(err, program.ErrNotFound) {
+		t.Skip("there is no sops here") // the tests of the package secrets make sure that CI has it
+	}
+	dir := t.TempDir()
+	path, to := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "secrets")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := run(t, "secrets", "--site", path, "--to", to)
+	want := "Made in " + to + `:
+  keys/platform.agekey
+  keys/storage.agekey
+  site/storage/consumers.sops.yaml
+  site/storage/rustfs-root.sops.yaml
+  site/storage/san-ca.crt
+  site/storage/san-ca.sops.yaml
+
+Keep a copy of this folder in a safe place. Without its keys nobody can read the secrets of the site again.
+`
+	if code != 0 || stdout != want {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+	if stdout, stderr, code = run(t, "secrets", "--site", path, "--to", to); code != 0 || stdout != to+" has every secret already. Nothing was changed.\n" {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
 	}
 }
 

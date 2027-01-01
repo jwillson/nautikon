@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jwillson/nautikon/internal/site"
@@ -88,13 +90,14 @@ func variable(name string) string {
 	return strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 }
 
-// Write makes the folder to, with the files of the release and the site's
-// values. If it fails, it leaves nothing behind.
-func Write(s *site.Site, release, to string) (err error) {
+// Write makes the folder to, with the files of the release, the site's values
+// and the files from the site's secrets. If it fails, it leaves nothing behind.
+// It returns the files of the site that the release reads and nobody has made.
+func Write(s *site.Site, release string, secrets map[string][]byte, to string) (missing []string, err error) {
 	if _, err := os.Lstat(to); err == nil {
-		return fmt.Errorf("%s exists already, and nautikon never writes into a folder that is there", to)
+		return nil, fmt.Errorf("%s exists already, and nautikon never writes into a folder that is there", to)
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return nil, err
 	}
 	folders := []string{"clusters", "platform"}
 	for _, c := range s.InOrder() {
@@ -102,7 +105,7 @@ func Write(s *site.Site, release, to string) (err error) {
 	}
 	for _, part := range folders {
 		if info, err := os.Stat(filepath.Join(release, filepath.FromSlash(part))); err != nil || !info.IsDir() {
-			return fmt.Errorf("%s has no folder %s, so it is not a release", release, part)
+			return nil, fmt.Errorf("%s has no folder %s, so it is not a release", release, part)
 		}
 	}
 
@@ -110,7 +113,7 @@ func Write(s *site.Site, release, to string) (err error) {
 	// looks like a whole one.
 	draft, err := os.MkdirTemp(filepath.Dir(to), ".nautikon-")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		if err != nil {
@@ -118,43 +121,53 @@ func Write(s *site.Site, release, to string) (err error) {
 		}
 	}()
 	values := Variables(s)
-	var missing []error
+	c := copier{release, draft, values, nil, map[string]bool{}}
 	for _, part := range parts {
-		found, err := copyPart(release, part, draft, values)
-		if err != nil {
-			return err
+		if err := c.copy(part); err != nil {
+			return nil, err
 		}
-		missing = append(missing, found...)
 	}
-	if len(missing) > 0 {
-		return errors.Join(missing...)
+	if len(c.unknown) > 0 {
+		return nil, errors.Join(c.unknown...)
 	}
-	if err := writeSite(draft, s, values); err != nil {
-		return err
+	if err := writeSite(draft, s, values, secrets); err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.reads)) {
+		if _, err := os.Stat(filepath.Join(draft, filepath.FromSlash(name))); err != nil {
+			missing = append(missing, name)
+		}
 	}
 	// MkdirTemp lets only its owner in.
 	if err := os.Chmod(draft, 0o755); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Rename(draft, to)
+	return missing, os.Rename(draft, to)
 }
 
 // siteOwned is a file among those of the release that nautikon writes for the
 // site. A site's own repository has one, so it can serve as a release too.
 var siteOwned = regexp.MustCompile(`^clusters/[^/]+/seed/gitrepository\.yaml$`)
 
-// copyPart copies one folder of the release. It returns an error for every
-// variable in it that has no value: Flux would put in an empty text instead.
-func copyPart(release, part, draft string, values map[string]string) (missing []error, err error) {
-	err = filepath.WalkDir(filepath.Join(release, part), func(from string, d fs.DirEntry, err error) error {
+// copier copies a release, and collects what its files need from the site.
+type copier struct {
+	release, draft string
+	values         map[string]string
+	unknown        []error         // variables without a value: Flux would put in an empty text
+	reads          map[string]bool // files of the site
+}
+
+// copy copies one folder of the release.
+func (c *copier) copy(part string) error {
+	return filepath.WalkDir(filepath.Join(c.release, part), func(from string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		name, err := filepath.Rel(release, from)
+		name, err := filepath.Rel(c.release, from)
 		if err != nil {
 			return err
 		}
-		to := filepath.Join(draft, name)
+		to := filepath.Join(c.draft, name)
 		if d.IsDir() {
 			return os.Mkdir(to, 0o755)
 		}
@@ -173,7 +186,7 @@ func copyPart(release, part, draft string, values map[string]string) (missing []
 		if err != nil {
 			return err
 		}
-		missing = append(missing, check(name, string(data), values)...)
+		c.check(name, string(data))
 		// Git keeps only whether a file can be run.
 		mode := fs.FileMode(0o644)
 		if info.Mode()&0o100 != 0 {
@@ -181,28 +194,31 @@ func copyPart(release, part, draft string, values map[string]string) (missing []
 		}
 		return os.WriteFile(to, data, mode)
 	})
-	return missing, err
 }
 
 // reference is a variable of the site as Flux reads it. With a second $ it is
 // plain text, and after the name there can be a default.
 var reference = regexp.MustCompile(`\$?\$\{(SITE_\w*)([^}]*)\}`)
 
-func check(name, text string, values map[string]string) []error {
+// siteFile is a file of the site, as a directory of the release reads it.
+var siteFile = regexp.MustCompile(`\.\./\.\./(site/[\w./-]+)`)
+
+func (c *copier) check(name, text string) {
 	if strings.HasSuffix(name, ".md") {
-		return nil
+		return
 	}
-	var missing []error
 	for i, line := range strings.Split(text, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {
 			continue
 		}
+		for _, m := range siteFile.FindAllStringSubmatch(line, -1) {
+			c.reads[m[1]] = true
+		}
 		for _, m := range reference.FindAllStringSubmatch(line, -1) {
-			if _, ok := values[m[1]]; ok || strings.HasPrefix(m[0], "$$") || m[2] != "" {
+			if _, ok := c.values[m[1]]; ok || strings.HasPrefix(m[0], "$$") || m[2] != "" {
 				continue
 			}
-			missing = append(missing, fmt.Errorf("%s:%d: the release needs %s, and the site file gives no such value", name, i+1, m[1]))
+			c.unknown = append(c.unknown, fmt.Errorf("%s:%d: the release needs %s, and the site file gives no such value", name, i+1, m[1]))
 		}
 	}
-	return missing
 }

@@ -21,9 +21,20 @@ its line. It reads only the file: whether a disk exists, or has two names, only 
 
 `nautikon render --site site.yaml --release <folder> --to <new folder>` copies `clusters/` and `platform/` from a
 release and adds `site/`, which holds all the site's values as variables such as `${SITE_ZONE}`. Flux puts them in.
-It also
-writes `clusters/<cluster>/seed/gitrepository.yaml`, which tells Flux where the repository is.
-`render` refuses a release that needs a value the site file doesn't give, and never writes into a folder that exists.
+It also writes `clusters/<cluster>/seed/gitrepository.yaml`, which tells Flux where the repository is, and
+`own/platform/`, an empty place for what the site adds by itself. `render` refuses a release that needs a value the site
+file doesn't give, and never writes into a folder that exists.
 There is no release yet.
+
+`nautikon secrets --site site.yaml --to <folder>` makes the secrets that such a repository needs, and
+`render --secrets <folder>` puts them in. It needs the program [sops](https://github.com/getsops/sops), 3.13 or later.
+The folder holds:
+
+- `keys/`: a key for each cluster that reads secrets. **Only these must stay secret.** Keep a copy of the folder in a safe
+  place: without the keys, nobody can read the site's secrets again.
+- `site/`: the files for the repository. The secret ones are encrypted, each for the one cluster that needs it.
+
+Run it again after an update: it makes only what is missing, and never changes what is there. Some files can't be made
+before the site has its service machines. `render` lists the ones that are still missing.
 
 Every disk in the file says what happens to its data, `erase` or `keep`.
