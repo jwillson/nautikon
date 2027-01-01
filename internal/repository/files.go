@@ -2,9 +2,11 @@ package repository
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
 
@@ -38,11 +40,16 @@ func writeSite(dir string, s *site.Site, values map[string]string) error {
 	for _, c := range s.InOrder() {
 		files["clusters/"+c.Name+"/seed/gitrepository.yaml"] = []object{gitRepository(s)}
 	}
+	people, err := users(s)
+	if err != nil {
+		return err
+	}
+	plain := map[string]string{
+		"site/platform/users.json":        people,
+		"site/platform/admin.pub":         strings.Join(s.Admin.SSHKeys, "\n") + "\n",
+		"own/platform/kustomization.yaml": own,
+	}
 	for name, documents := range files {
-		path := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
 		text := bytes.NewBufferString(header)
 		for i, document := range documents {
 			if i > 0 {
@@ -54,20 +61,48 @@ func writeSite(dir string, s *site.Site, values map[string]string) error {
 			}
 			text.Write(data)
 		}
-		if err := os.WriteFile(path, text.Bytes(), 0o644); err != nil {
+		plain[name] = text.String()
+	}
+	for name, text := range plain {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// own lists what the site adds to the platform by itself: nothing yet.
+const own = `# What this site adds to the platform by itself. This folder is yours: list your own files here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: []
+`
+
+// users lists the people for the programs that make their accounts. Linux needs
+// a group for everybody, and here each has their own, with the same number.
+func users(s *site.Site) (string, error) {
+	type user struct {
+		Name   string     `json:"name"`
+		UID    site.Count `json:"uid"`
+		GID    site.Count `json:"gid"`
+		Shell  string     `json:"shell"`
+		SSHKey string     `json:"ssh_pubkey"`
+	}
+	all := make([]user, len(s.Users))
+	for i, u := range s.Users {
+		all[i] = user{u.Name, u.UID, u.UID, "/bin/bash", u.SSHKey}
+	}
+	data, err := json.MarshalIndent(all, "", "  ")
+	return string(data) + "\n", err
+}
+
 // gitRepository tells Flux where the site's repository is. It can't be a
 // variable, because Flux reads it before it has any.
 func gitRepository(s *site.Site) object {
-	url := s.Services.Existing["git"]
-	if url == "" {
-		url = "ssh://git@" + s.Services.Gateway.String() + "/srv/git/gitops.git"
-	}
 	return object{
 		"apiVersion": "source.toolkit.fluxcd.io/v1",
 		"kind":       "GitRepository",
@@ -75,7 +110,7 @@ func gitRepository(s *site.Site) object {
 		"spec": object{
 			"interval":  "5m",
 			"timeout":   "60s",
-			"url":       url,
+			"url":       gitURL(s),
 			"ref":       object{"branch": "main"},
 			"secretRef": object{"name": "git-auth"},
 		},

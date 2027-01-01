@@ -60,6 +60,14 @@ type Site struct {
 		} `yaml:"storage"`
 		Platform Cluster `yaml:"platform"`
 	} `yaml:"clusters"`
+	Users []User `yaml:"users"`
+}
+
+// User is a person with an account in Slurm and its portal.
+type User struct {
+	Name   string `yaml:"name"`
+	UID    Count  `yaml:"uid"`
+	SSHKey string `yaml:"ssh_key"` // empty for somebody who uses only the portal
 }
 
 // Cluster is one Kubernetes cluster.

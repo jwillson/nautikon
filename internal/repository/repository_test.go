@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"io/fs"
 	"maps"
 	"os"
@@ -84,6 +85,7 @@ func TestVariables(t *testing.T) {
 		"SITE_KEEPER":          "192.0.2.12",
 		"SITE_NETWORK":         "192.0.2.0/24",
 		"SITE_STORAGE_NETWORK": "198.51.100.0/24",
+		"SITE_GIT_URL":         "ssh://git@192.0.2.1/srv/git/gitops.git",
 
 		"SITE_STORAGE_NETWORK_PODS_FIRST": "198.51.100.160",
 		"SITE_STORAGE_NETWORK_PODS_LAST":  "198.51.100.191",
@@ -105,6 +107,7 @@ func TestVariables(t *testing.T) {
 		"SITE_STORAGE_SERVICES":            "198.18.192.0/20",
 		"SITE_STORAGE_NODES":               "192.0.2.81,192.0.2.85,192.0.2.87,192.0.2.90,192.0.2.91,192.0.2.92",
 		"SITE_STORAGE_FILES_HOME":          "198.51.100.87",
+		"SITE_STORAGE_FILES_SCRATCH":       "198.51.100.87",
 		"SITE_STORAGE_ADDRESS_S3":          "192.0.2.89",
 		"SITE_STORAGE_ADDRESS_SLURM_LOGIN": "192.0.2.94",
 
@@ -115,9 +118,25 @@ func TestVariables(t *testing.T) {
 		"SITE_PLATFORM_POOL_FIRST":      "192.0.2.70",
 		"SITE_PLATFORM_POOL_LAST":       "192.0.2.79",
 		"SITE_PLATFORM_ADDRESS_GATEWAY": "192.0.2.70",
+
+		"SITE_PLATFORM_ADDRESS_SLURM_LOGIN": "192.0.2.71",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("got\n%v\nwant\n%v", got, want)
+	}
+}
+
+func TestScratchFilesGoToTheirOwnTierIfThereIsOne(t *testing.T) {
+	s := example(t)
+	file := s.Clusters.Storage.Machines[2]
+	file.Tier = "scratch"
+	if err := file.StorageAddress.UnmarshalText([]byte("198.51.100.88")); err != nil {
+		t.Fatal(err)
+	}
+	s.Clusters.Storage.Machines = append(s.Clusters.Storage.Machines, file)
+	got := Variables(s)
+	if got["SITE_STORAGE_FILES_SCRATCH"] != "198.51.100.88" || got["SITE_STORAGE_FILES_HOME"] != "198.51.100.87" {
+		t.Errorf("got %v", got)
 	}
 }
 
@@ -141,7 +160,7 @@ func TestWriteCopiesTheReleaseAndAddsTheSite(t *testing.T) {
 	}
 	from := release(t, in)
 	// Not a part of the release: another site's values, and git's own files.
-	for _, name := range []string{"site", ".git"} {
+	for _, name := range []string{"site", "own", ".git"} {
 		if err := os.Mkdir(filepath.Join(from, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -161,8 +180,8 @@ func TestWriteCopiesTheReleaseAndAddsTheSite(t *testing.T) {
 		}
 	}
 	want := []string{"clusters/management/seed/gitrepository.yaml", "clusters/platform/seed/gitrepository.yaml",
-		"clusters/platform/site.yaml", "clusters/storage/seed/gitrepository.yaml", "platform/dns/zone.yaml", "site/kustomization.yaml",
-		"site/platform/diskpools.yaml", "site/site.yaml", "site/storage/tiers.yaml", "site/storage/volumes.yaml"}
+		"clusters/platform/site.yaml", "clusters/storage/seed/gitrepository.yaml", "own/platform/kustomization.yaml", "platform/dns/zone.yaml", "site/kustomization.yaml",
+		"site/platform/admin.pub", "site/platform/diskpools.yaml", "site/platform/users.json", "site/site.yaml", "site/storage/tiers.yaml", "site/storage/volumes.yaml"}
 	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
 		t.Errorf("got %v, want %v", names, want)
 	}
@@ -190,7 +209,7 @@ func TestTwoSitesShareNoValue(t *testing.T) {
 		example(t, "name: example\n", "name: second\n", "k8s.example.org", "cloud.example.net", "tier: home", "tier: data", "home: {protect", "data: {protect",
 			"name: platform  #", "name: compute  #", "  storage:\n    api", "  storage:\n    name: depot\n    api",
 			"  management:\n", "  management:\n    name: control\n",
-			"storage-", "depot-", "platform-", "compute-", "management-", "control-", "user: admin", "user: operator",
+			"storage-", "depot-", "platform-", "compute-", "management-", "control-", "user: admin", "user: operator", "alice", "carol", "uid: 2001", "uid: 3001",
 			"192.0.2.", "203.0.113.", "203.0.113.", "192.0.2.", "198.51.100.", "198.18.7.", "198.18.", "240.0.", "198.19.", "240.1."),
 	}
 	var written []map[string]string
@@ -210,6 +229,11 @@ func TestTwoSitesShareNoValue(t *testing.T) {
 						t.Errorf("%s of %s is in the other site's %s", m.Name, s.Name, file)
 					}
 				}
+			}
+		}
+		for _, u := range s.Users {
+			if text := other["site/platform/users.json"]; strings.Contains(text, u.Name) {
+				t.Errorf("%s of %s is in the other site's users.json", u.Name, s.Name)
 			}
 		}
 		for name, value := range Variables(s) {
@@ -393,6 +417,51 @@ spec:
 `)
 }
 
+func TestPeople(t *testing.T) {
+	s := example(t)
+	s.Users = append(s.Users, site.User{Name: "bob", UID: 2002})
+	to := filepath.Join(t.TempDir(), "repository")
+	if err := Write(s, release(t, nil), to); err != nil {
+		t.Fatal(err)
+	}
+	got := files(t, to)
+	want := `[
+  {"name": "alice", "uid": 2001, "gid": 2001, "shell": "/bin/bash", "ssh_pubkey": "` + s.Users[0].SSHKey + `"},
+  {"name": "bob", "uid": 2002, "gid": 2002, "shell": "/bin/bash", "ssh_pubkey": ""}
+]
+`
+	// JSON is YAML too.
+	same(t, got["site/platform/users.json"], want)
+	if !json.Valid([]byte(got["site/platform/users.json"])) {
+		t.Errorf("not JSON: %s", got["site/platform/users.json"])
+	}
+	if keys := strings.Join(s.Admin.SSHKeys, "\n") + "\n"; got["site/platform/admin.pub"] != keys {
+		t.Errorf("got %q, want %q", got["site/platform/admin.pub"], keys)
+	}
+
+	// The release goes through the list, so no users is an empty list.
+	s.Users = nil
+	to = filepath.Join(t.TempDir(), "repository")
+	if err := Write(s, release(t, nil), to); err != nil {
+		t.Fatal(err)
+	}
+	if text := files(t, to)["site/platform/users.json"]; text != "[]\n" {
+		t.Errorf("got %q", text)
+	}
+}
+
+func TestThePlaceForWhatTheSiteAdds(t *testing.T) {
+	to := filepath.Join(t.TempDir(), "repository")
+	if err := Write(example(t), release(t, nil), to); err != nil {
+		t.Fatal(err)
+	}
+	text := files(t, to)["own/platform/kustomization.yaml"]
+	same(t, text, "{apiVersion: kustomize.config.k8s.io/v1beta1, kind: Kustomization, resources: []}")
+	if strings.Contains(text, "Change the site file instead") {
+		t.Errorf("it is the site's to change, and says: %s", text)
+	}
+}
+
 func TestWhereFluxFindsTheRepository(t *testing.T) {
 	for _, test := range []struct{ name, services, want string }{
 		{"on the gateway", "", "ssh://git@192.0.2.1/srv/git/gitops.git"},
@@ -400,6 +469,9 @@ func TestWhereFluxFindsTheRepository(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := example(t, "services:\n  gateway", "services:\n"+test.services+"  gateway")
+			if got := Variables(s)["SITE_GIT_URL"]; got != test.want {
+				t.Errorf("SITE_GIT_URL is %s, want %s", got, test.want)
+			}
 			for _, cluster := range []string{"management", "storage", "platform"} {
 				same(t, written(t, s, "clusters/"+cluster+"/seed/gitrepository.yaml"), `
 apiVersion: source.toolkit.fluxcd.io/v1

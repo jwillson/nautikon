@@ -115,7 +115,7 @@ func TestMistakes(t *testing.T) {
 		{"range backwards", "{first: 192.0.2.70, last: 192.0.2.79}", "{first: 192.0.2.70, last: 192.0.2.69}", 0, "clusters.platform.load_balancers ends before it starts"},
 		{"half a range", "{first: 192.0.2.70, last: 192.0.2.79}", "{first: 192.0.2.70}", 0, "clusters.platform.load_balancers needs first and last"},
 		{"load balancers over a machine", "last: 192.0.2.79", "last: 192.0.2.81", -35, "192.0.2.81 is in clusters.platform.load_balancers, so something else could get it"},
-		{"served address outside its range", "{gateway: 192.0.2.70}", "{gateway: 192.0.2.69}", 0, "192.0.2.69 is not in clusters.platform.load_balancers"},
+		{"served address outside its range", "{gateway: 192.0.2.70,", "{gateway: 192.0.2.69,", 0, "192.0.2.69 is not in clusters.platform.load_balancers"},
 		{"storage pods over a machine", "{first: 198.51.100.160,", "{first: 198.51.100.87,", 47, "198.51.100.87 is in network.storage.pods, so something else could get it"},
 		{"machine with a pod's fixed address", "storage_address: 198.51.100.65", "storage_address: 198.51.100.193", 0, "198.51.100.193 is in network.storage.fixed, so something else could get it"},
 		{"fixed addresses elsewhere", "fixed: 198.51.100.192/29", "fixed: 203.0.113.192/29", 0, "203.0.113.192/29 is not a part of network.storage.network, 198.51.100.0/24"},
@@ -141,6 +141,22 @@ func TestMistakes(t *testing.T) {
 		{"bad cluster name", "name: platform  #", "name: My_Platform  #", 0, `"My_Platform" can't be the name of a cluster`},
 		{"two clusters of one name", "name: platform  #", "name: storage  #", 0, "storage is already the name of a cluster"},
 		{"bad name for disks in the network", "    tiers:\n", "    iqn: iqn.example.org\n    tiers:\n", 0, `"iqn.example.org" is not the start of iSCSI names, such as iqn.2027-01.org.example`},
+
+		// YAML reads these as something else, where a release has no quotes.
+		{"cluster with a number for a name", "name: platform  #", "name: '42'  #", 0, `"42" can't be the name of a cluster: use small letters, digits and -, and start with a letter`},
+		{"cluster with a word of YAML for a name", "name: platform  #", "name: 'on'  #", 0, `"on" can't be the name of a cluster: YAML reads it as something else`},
+		{"site with a number for a name", "name: example\n", "name: 1e3\n", 0, `"1e3" can't be the site's name: use small letters, digits and -, and start with a letter`},
+		{"admin with a number for a name", "  user: admin\n", "  user: '7'\n", 0, `"7" can't be the name of admin.user: use small letters`},
+
+		// The people.
+		{"bad name of a user", "name: alice", "name: Alice", 0, `"Alice" can't be the name of a user: use small letters`},
+		{"user without a name", "name: alice, ", "", 0, "this user has no name"},
+		{"user without a uid", "uid: 2001, ", "", 0, "alice has no uid"},
+		{"uid of the system", "uid: 2001", "uid: 401", 0, "alice has the uid 401, and people have 1000 to 59999"},
+		{"uid above the people's", "uid: 2001", "uid: 60000", 0, "alice has the uid 60000, and people have 1000 to 59999"},
+		{"user twice", "users:\n", "users:\n  - {name: alice, uid: 2002}\n", 2, "alice is already the name of a user"},
+		{"uid twice", "users:\n", "users:\n  - {name: bob, uid: 2001}\n", 2, "alice has the uid 2001, which belongs to bob"},
+		{"private key of a user", "ssh_key: ssh-ed25519 ", "ssh_key: SECRET ", 0, "the ssh_key of alice is not a public key"},
 
 		// 40 GiB was too small for the images, and 60 was enough.
 		{"small system disk", "system_disk_gib: 60", "system_disk_gib: 40", 0, "platform-worker-0 has a system disk of 40 GiB, and the images on a platform worker need 60"},
@@ -311,6 +327,14 @@ func TestAKeyIsNeverShown(t *testing.T) {
 	text, _ := change(t, string(Example), "- ssh-ed25519 ", "- SECRET ")
 	if _, err := read(t, text); err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestASiteWithoutUsers(t *testing.T) {
+	text, _, _ := strings.Cut(string(Example), "\n# optional: who has an account")
+	s, err := read(t, text)
+	if err != nil || len(s.Users) != 0 {
+		t.Errorf("got %v, %v", s, err)
 	}
 }
 

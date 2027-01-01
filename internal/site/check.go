@@ -32,6 +32,25 @@ const longestName = 51
 // characters.
 const longestTier = 8
 
+// The accounts of people in Linux. Those below belong to the system and to
+// services such as Slurm.
+const firstUID, lastUID, longestUser = 1000, 59999, 32
+
+// yamlWords are names that YAML reads as true, false or nothing. A release uses
+// names without quotes.
+var yamlWords = []string{"y", "n", "yes", "no", "on", "off", "true", "false", "null"}
+
+// badName says what is wrong with a name that goes into a release, or nothing.
+func badName(name string) string {
+	switch {
+	case !label.MatchString(name) || name[0] < 'a':
+		return "use small letters, digits and -, and start with a letter"
+	case slices.Contains(yamlWords, name):
+		return "YAML reads it as something else"
+	}
+	return ""
+}
+
 // The object store's servers, which the release counts.
 const objectMachines = 3
 
@@ -80,14 +99,15 @@ func check(s *Site, root *yaml.Node) []mistake {
 	}
 	k.storage()
 	k.disks()
+	k.users()
 	return k.mistakes
 }
 
 func (k *checker) general() {
 	if k.Name == "" {
 		k.add(place{"name"}, "name is missing")
-	} else if !label.MatchString(k.Name) {
-		k.add(place{"name"}, "%q can't be the site's name: use small letters, digits and -", k.Name)
+	} else if bad := badName(k.Name); bad != "" {
+		k.add(place{"name"}, "%q can't be the site's name: %s", k.Name, bad)
 	}
 	if k.Zone == "" {
 		k.add(place{"zone"}, "zone is missing")
@@ -101,6 +121,8 @@ func (k *checker) general() {
 	}
 	if k.Admin.User == "" {
 		k.add(place{"admin", "user"}, "admin.user is missing")
+	} else if bad := badName(k.Admin.User); bad != "" {
+		k.add(place{"admin", "user"}, "%q can't be the name of admin.user: %s", k.Admin.User, bad)
 	}
 	if len(k.Admin.SSHKeys) == 0 {
 		k.add(place{"admin", "ssh_keys"}, "admin.ssh_keys has no key, so nobody could log in to the machines")
@@ -371,8 +393,8 @@ func (k *checker) names() {
 	clusters := map[string]bool{}
 	for _, c := range k.InOrder() {
 		at, name := place{"clusters", c.Name, "name"}, c.DisplayName()
-		if !label.MatchString(name) {
-			k.add(at, "%q can't be the name of a cluster: use small letters, digits and -", name)
+		if bad := badName(name); bad != "" {
+			k.add(at, "%q can't be the name of a cluster: %s", name, bad)
 		} else if clusters[name] {
 			k.add(at, "%s is already the name of a cluster", name)
 		}
@@ -621,6 +643,37 @@ func (k *checker) disks() {
 					part[whole] = d.Path
 				}
 			}
+		}
+	}
+}
+
+func (k *checker) users() {
+	names, owners := map[string]bool{}, map[Count]string{}
+	for i, u := range k.Users {
+		at := place{"users", i}
+		if u.Name == "" {
+			k.add(at, "this user has no name")
+		} else if bad := badName(u.Name); bad != "" {
+			k.add(at, "%q can't be the name of a user: %s", u.Name, bad)
+		} else if len(u.Name) > longestUser {
+			k.add(at, "%s has more than %d characters", u.Name, longestUser)
+		} else if names[u.Name] {
+			k.add(at, "%s is already the name of a user", u.Name)
+		}
+		names[u.Name] = true
+
+		name := cmp.Or(u.Name, "this user")
+		if u.UID == 0 {
+			k.add(at, "%s has no uid", name)
+		} else if u.UID < firstUID || u.UID > lastUID {
+			k.add(at, "%s has the uid %d, and people have %d to %d", name, u.UID, firstUID, lastUID)
+		} else if other := owners[u.UID]; other != "" {
+			k.add(at, "%s has the uid %d, which belongs to %s", name, u.UID, other)
+		}
+		owners[u.UID] = name
+		if u.SSHKey != "" && !isPublicKey(u.SSHKey) {
+			// Without the value: it could be a private key.
+			k.add(at, "the ssh_key of %s is not a public key", name)
 		}
 	}
 }

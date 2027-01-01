@@ -86,7 +86,7 @@ clusters:
     # mirror: two disks with the same data, so one can fail.
     # stripe: fast, and if one disk fails, everything on the tier is lost.
     tiers:
-      home: {protect: mirror}
+      home: {protect: mirror}  # a tier scratch is optional: without it, its files go to home
 
   platform:
     name: platform  # optional: each cluster can have a name of its own, which becomes a part of names in DNS
@@ -94,7 +94,7 @@ clusters:
     pods: 198.19.0.0/18
     services: 198.19.64.0/20
     load_balancers: {first: 192.0.2.70, last: 192.0.2.79}  # what services can get
-    addresses: {gateway: 192.0.2.70}  # from that range
+    addresses: {gateway: 192.0.2.70, slurm-login: 192.0.2.71}  # from that range
     machines:
       - {name: platform-0, role: control-plane, address: 192.0.2.61, cpus: 4, memory_gib: 8, system_disk_gib: 40}
       - name: platform-worker-0
@@ -107,3 +107,8 @@ clusters:
         data_disk_gib: 40  # optional: for volumes on the machine itself
         disks:
           - {path: /dev/disk/by-id/nvme-EXAMPLE_PLATFORM, data: erase}
+
+# optional: who has an account in Slurm and its portal. A person's files belong
+# to their uid, so don't change it, and never give it to somebody else.
+users:
+  - {name: alice, uid: 2001, ssh_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIHdWqgOFOg8OxPz8cegQzsHpAN83KX699aa0oX48AMW alice@example.org}

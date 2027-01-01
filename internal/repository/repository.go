@@ -28,6 +28,7 @@ func Variables(s *site.Site) map[string]string {
 		"SITE_ADMIN":   s.Admin.User,
 		"SITE_HOST":    s.Host.Address.String(),
 		"SITE_NETWORK": s.Network.Machines.String(),
+		"SITE_GIT_URL": gitURL(s),
 	}
 	if s.Services.Gateway.IsValid() {
 		values["SITE_GATEWAY"] = s.Services.Gateway.String()
@@ -61,7 +62,20 @@ func Variables(s *site.Site) map[string]string {
 			values[cluster+"ADDRESS_"+variable(name)] = address.String()
 		}
 	}
+	// Scratch files can be lost at any time, so a tier that keeps them is fine.
+	const home, scratch = "SITE_STORAGE_FILES_HOME", "SITE_STORAGE_FILES_SCRATCH"
+	if values[scratch] == "" && values[home] != "" {
+		values[scratch] = values[home]
+	}
 	return values
+}
+
+// gitURL is where Flux finds the site's repository.
+func gitURL(s *site.Site) string {
+	if url := s.Services.Existing["git"]; url != "" {
+		return url
+	}
+	return "ssh://git@" + s.Services.Gateway.String() + "/srv/git/gitops.git"
 }
 
 func addRange(values map[string]string, name string, r site.Range) {
