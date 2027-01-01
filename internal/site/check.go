@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -314,6 +315,8 @@ func (k *checker) services() {
 			k.add(here, "there is no service %q: nautikon knows %s", service, join(known))
 		} else if where == "" {
 			k.add(here, "%s doesn't say where it is", here)
+		} else if service == "git" {
+			k.git(here, where)
 		}
 		// One address can have several of the site's services.
 		if ip, err := netip.ParseAddr(where); err == nil && k.claimed[ip] == "" {
@@ -324,6 +327,17 @@ func (k *checker) services() {
 	k.required(place{"host", "address"}, k.Host.Address)
 	k.serviceMachine("gateway", k.Services.Gateway, gatewayServices)
 	k.serviceMachine("keeper", k.Services.Keeper, keeperServices)
+}
+
+// git checks the address that every cluster's Flux reads the repository from.
+func (k *checker) git(at place, where string) {
+	address, err := url.Parse(where)
+	if err != nil || address.Scheme != "ssh" && address.Scheme != "https" || address.Hostname() == "" || strings.Trim(address.Path, "/") == "" {
+		// Without the value: a password could be in it.
+		k.add(at, "%s is not an address that Flux can read, such as ssh://git@git.example.org/platform.git", at)
+	} else if _, ok := address.User.Password(); ok {
+		k.add(at, "%s has a password in it, and everybody who reads the site's repository would see it", at)
+	}
 }
 
 // serviceMachine checks a machine that nautikon makes only if the site lacks

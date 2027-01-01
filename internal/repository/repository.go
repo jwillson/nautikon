@@ -82,8 +82,12 @@ func Write(s *site.Site, release, to string) (err error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	for _, part := range parts {
-		if info, err := os.Stat(filepath.Join(release, part)); err != nil || !info.IsDir() {
+	folders := []string{"clusters", "platform"}
+	for _, c := range s.InOrder() {
+		folders = append(folders, "clusters/"+c.Name)
+	}
+	for _, part := range folders {
+		if info, err := os.Stat(filepath.Join(release, filepath.FromSlash(part))); err != nil || !info.IsDir() {
 			return fmt.Errorf("%s has no folder %s, so it is not a release", release, part)
 		}
 	}
@@ -111,7 +115,7 @@ func Write(s *site.Site, release, to string) (err error) {
 	if len(missing) > 0 {
 		return errors.Join(missing...)
 	}
-	if err := writeSite(filepath.Join(draft, "site"), s, values); err != nil {
+	if err := writeSite(draft, s, values); err != nil {
 		return err
 	}
 	// MkdirTemp lets only its owner in.
@@ -120,6 +124,10 @@ func Write(s *site.Site, release, to string) (err error) {
 	}
 	return os.Rename(draft, to)
 }
+
+// siteOwned is a file among those of the release that nautikon writes for the
+// site. A site's own repository has one, so it can serve as a release too.
+var siteOwned = regexp.MustCompile(`^clusters/[^/]+/seed/gitrepository\.yaml$`)
 
 // copyPart copies one folder of the release. It returns an error for every
 // variable in it that has no value: Flux would put in an empty text instead.
@@ -139,6 +147,9 @@ func copyPart(release, part, draft string, values map[string]string) (missing []
 		name = filepath.ToSlash(name)
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("%s is not an ordinary file, and a release has only those", name)
+		}
+		if siteOwned.MatchString(name) {
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil {

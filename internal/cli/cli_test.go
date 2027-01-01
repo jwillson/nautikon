@@ -93,7 +93,7 @@ func TestRenderWritesTheRepository(t *testing.T) {
 	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"clusters", "platform"} {
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
 		if err := os.MkdirAll(filepath.Join(release, name), 0o755); err != nil {
 			t.Fatal(err)
 		}

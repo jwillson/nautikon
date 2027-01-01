@@ -21,6 +21,8 @@ its line. It reads only the file: whether a disk exists, or has two names, only 
 
 `nautikon render --site site.yaml --release <folder> --to <new folder>` copies `clusters/` and `platform/` from a
 release and adds `site/`, which holds all the site's values as variables such as `${SITE_ZONE}`. Flux puts them in.
+It also
+writes `clusters/<cluster>/seed/gitrepository.yaml`, which tells Flux where the repository is.
 `render` refuses a release that needs a value the site file doesn't give, and never writes into a folder that exists.
 There is no release yet.
 

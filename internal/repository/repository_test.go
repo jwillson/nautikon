@@ -34,8 +34,8 @@ func example(t *testing.T, oldnew ...string) *site.Site {
 func release(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"clusters", "platform"} {
-		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -160,7 +160,8 @@ func TestWriteCopiesTheReleaseAndAddsTheSite(t *testing.T) {
 			t.Errorf("%s is %q, want %q", name, got[name], text)
 		}
 	}
-	want := []string{"clusters/platform/site.yaml", "platform/dns/zone.yaml", "site/kustomization.yaml",
+	want := []string{"clusters/management/seed/gitrepository.yaml", "clusters/platform/seed/gitrepository.yaml",
+		"clusters/platform/site.yaml", "clusters/storage/seed/gitrepository.yaml", "platform/dns/zone.yaml", "site/kustomization.yaml",
 		"site/platform/diskpools.yaml", "site/site.yaml", "site/storage/tiers.yaml", "site/storage/volumes.yaml"}
 	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
 		t.Errorf("got %v, want %v", names, want)
@@ -390,4 +391,56 @@ spec:
   node: platform-worker-0
   disks: [/dev/disk/by-id/virtio-pt0]
 `)
+}
+
+func TestWhereFluxFindsTheRepository(t *testing.T) {
+	for _, test := range []struct{ name, services, want string }{
+		{"on the gateway", "", "ssh://git@192.0.2.1/srv/git/gitops.git"},
+		{"on the site's own server", "  existing: {git: 'ssh://git@git.example.org/platform.git'}\n", "ssh://git@git.example.org/platform.git"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := example(t, "services:\n  gateway", "services:\n"+test.services+"  gateway")
+			for _, cluster := range []string{"management", "storage", "platform"} {
+				same(t, written(t, s, "clusters/"+cluster+"/seed/gitrepository.yaml"), `
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: gitops, namespace: flux-system}
+spec:
+  interval: 5m
+  timeout: 60s
+  url: `+test.want+`
+  ref: {branch: main}
+  secretRef: {name: git-auth}
+`)
+			}
+		})
+	}
+}
+
+// A site's own repository has the layout of a release, with its values.
+func TestTheAddressOfAnotherSiteStaysBehind(t *testing.T) {
+	const name = "clusters/platform/seed/gitrepository.yaml"
+	from := release(t, map[string]string{name: "url: ssh://git@other.example.net/a.git\n", "clusters/platform/seed/root-kustomization.yaml": "a: 1\n"})
+	to := filepath.Join(t.TempDir(), "repository")
+	if err := Write(example(t), from, to); err != nil {
+		t.Fatal(err)
+	}
+	got := files(t, to)
+	if strings.Contains(got[name], "other.example.net") || !strings.Contains(got[name], "192.0.2.1") {
+		t.Errorf("got %s", got[name])
+	}
+	if got["clusters/platform/seed/root-kustomization.yaml"] != "a: 1\n" {
+		t.Error("the release's own file is not there")
+	}
+}
+
+func TestAReleaseWithoutACluster(t *testing.T) {
+	from := release(t, nil)
+	if err := os.Remove(filepath.Join(from, "clusters", "storage")); err != nil {
+		t.Fatal(err)
+	}
+	err := Write(example(t), from, filepath.Join(t.TempDir(), "repository"))
+	if err == nil || !strings.Contains(err.Error(), "has no folder clusters/storage, so it is not a release") {
+		t.Errorf("got %v", err)
+	}
 }

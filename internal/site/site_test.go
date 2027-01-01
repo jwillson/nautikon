@@ -163,6 +163,9 @@ func TestMistakes(t *testing.T) {
 		// Services the site has.
 		{"unknown service", "  # What the site has already", "  existing: {ntp: 192.0.2.53}\n  # What the site has already", 0, `there is no service "ntp"`},
 		{"existing service without a place", "  # What the site has already", "  existing: {dns: }\n  # What the site has already", 0, "services.existing.dns doesn't say where it is"},
+		{"git address in git's short form", "  # What the site has already", "  existing: {git: 'git@git.example.org:platform.git'}\n  # What the site has already", 0, "services.existing.git is not an address that Flux can read, such as ssh://git@git.example.org/platform.git"},
+		{"git address without a path", "  # What the site has already", "  existing: {git: 'ssh://git@git.example.org'}\n  # What the site has already", 0, "services.existing.git is not an address that Flux can read"},
+		{"password in the git address", "  # What the site has already", "  existing: {git: 'https://me:secret@git.example.org/a.git'}\n  # What the site has already", 0, "services.existing.git has a password in it, and everybody who reads the site's repository would see it"},
 		{"gateway missing", "  gateway: 192.0.2.1  #", "  #", -1, "services.gateway is missing"},
 		{"keeper missing", "  keeper: 192.0.2.12  #", "  #", -2, "services.keeper is missing"},
 		{"machine with the address of the site's DNS", "  # What the site has already", "  existing: {dns: 192.0.2.65}\n  # What the site has already", 66, "192.0.2.65 is already services.existing.dns"},

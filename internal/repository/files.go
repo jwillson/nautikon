@@ -16,24 +16,27 @@ const header = "# Written by nautikon from the site file. Change the site file i
 // object is a part of a YAML file.
 type object = map[string]any
 
-// writeSite writes the folder site. What fits in one value is a variable. The
-// rest are whole files, which directories of the release read.
+// writeSite writes what belongs to the site. What fits in one value is a
+// variable. The rest are whole files, which directories of the release read.
 func writeSite(dir string, s *site.Site, values map[string]string) error {
 	files := map[string][]object{
-		"kustomization.yaml": {{
+		"site/kustomization.yaml": {{
 			"apiVersion": "kustomize.config.k8s.io/v1beta1",
 			"kind":       "Kustomization",
 			"resources":  []string{"site.yaml"},
 		}},
-		"site.yaml": {{
+		"site/site.yaml": {{
 			"apiVersion": "v1",
 			"kind":       "ConfigMap",
 			"metadata":   object{"name": "site", "namespace": "flux-system"},
 			"data":       values,
 		}},
-		"storage/tiers.yaml":      {tiers(s)},
-		"storage/volumes.yaml":    volumes(s),
-		"platform/diskpools.yaml": diskPools(s),
+		"site/storage/tiers.yaml":      {tiers(s)},
+		"site/storage/volumes.yaml":    volumes(s),
+		"site/platform/diskpools.yaml": diskPools(s),
+	}
+	for _, c := range s.InOrder() {
+		files["clusters/"+c.Name+"/seed/gitrepository.yaml"] = []object{gitRepository(s)}
 	}
 	for name, documents := range files {
 		path := filepath.Join(dir, filepath.FromSlash(name))
@@ -56,6 +59,27 @@ func writeSite(dir string, s *site.Site, values map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// gitRepository tells Flux where the site's repository is. It can't be a
+// variable, because Flux reads it before it has any.
+func gitRepository(s *site.Site) object {
+	url := s.Services.Existing["git"]
+	if url == "" {
+		url = "ssh://git@" + s.Services.Gateway.String() + "/srv/git/gitops.git"
+	}
+	return object{
+		"apiVersion": "source.toolkit.fluxcd.io/v1",
+		"kind":       "GitRepository",
+		"metadata":   object{"name": "gitops", "namespace": "flux-system"},
+		"spec": object{
+			"interval":  "5m",
+			"timeout":   "60s",
+			"url":       url,
+			"ref":       object{"branch": "main"},
+			"secretRef": object{"name": "git-auth"},
+		},
+	}
 }
 
 // device is the name in /dev/disk/by-id that a machine has for a disk of the
