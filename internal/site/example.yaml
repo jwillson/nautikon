@@ -1,0 +1,94 @@
+# One site: everything nautikon needs to know to build it.
+#
+# The addresses here are reserved for documentation. Put your own in their
+# place, and see what nautikon makes of the file with: nautikon check
+
+name: example
+zone: platform.example.org  # the site's DNS hands this zone to nautikon
+kubernetes: v1.38.0
+
+# Who may log in to the machines.
+admin:
+  user: admin
+  ssh_keys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICeOTAUHd09ihGvavRve0oOCLmaOjApzeP89v7etgMOJ admin@example.org
+
+# The Linux host that runs all the virtual machines.
+host:
+  ssh: admin@host.example.org
+  address: 192.0.2.2  # its own address on the machines' network
+
+network:
+  machines: 192.0.2.0/24
+  dhcp: {first: 192.0.2.150, last: 192.0.2.200}  # for machines while they are installed
+  storage: 198.51.100.0/24  # optional: a second network, only for storage
+  uplink: 203.0.113.0/24  # optional: the network the host is on today
+
+# What has to run before the first cluster. nautikon makes two machines for it.
+services:
+  gateway: 192.0.2.1  # router, dhcp, dns, time, git and images
+  keeper: 192.0.2.12  # unseal and alerts
+  # What the site has already, by name. nautikon then leaves it out. For example:
+  #   existing:
+  #     dns: 192.0.2.53
+  #     git: ssh://git@git.example.org/platform.git
+
+# The clusters, in the order in which they are built. None of the networks may
+# overlap. Every disk says what happens to the data on it: erase or keep.
+clusters:
+  management:
+    api: 192.0.2.44
+    pods: 198.18.0.0/18
+    services: 198.18.64.0/20
+    addresses: {boot: 192.0.2.45}  # what the cluster serves beside its machines
+    machines:
+      - {name: management-0, role: control-plane, address: 192.0.2.41, cpus: 4, memory_gib: 8, system_disk_gib: 40}
+      - {name: management-1, role: control-plane, address: 192.0.2.42, cpus: 4, memory_gib: 8, system_disk_gib: 40}
+      - {name: management-2, role: control-plane, address: 192.0.2.43, cpus: 4, memory_gib: 8, system_disk_gib: 40}
+
+  storage:
+    api: 192.0.2.84
+    pods: 198.18.128.0/18
+    services: 198.18.192.0/20
+    addresses: {s3: 192.0.2.89}
+    machines:
+      - {name: storage-0, role: control-plane, address: 192.0.2.81, cpus: 4, memory_gib: 8, system_disk_gib: 40}
+      # A tier of files needs a block machine, which has the disks, and a file
+      # machine, which serves them.
+      - name: storage-block-0
+        role: block
+        tier: home
+        address: 192.0.2.85
+        storage_address: 198.51.100.85
+        cpus: 4
+        memory_gib: 8
+        system_disk_gib: 40
+        disks:
+          - {path: /dev/disk/by-id/ata-EXAMPLE_HOME_1, data: keep}
+          - {path: /dev/disk/by-id/ata-EXAMPLE_HOME_2, data: keep}
+      - {name: storage-file-0, role: file, tier: home, address: 192.0.2.87, storage_address: 198.51.100.87, cpus: 4, memory_gib: 8, system_disk_gib: 40}
+      - name: storage-object-0
+        role: object
+        address: 192.0.2.90
+        cpus: 4
+        memory_gib: 8
+        system_disk_gib: 40
+        disks:
+          - {path: /dev/disk/by-id/ata-EXAMPLE_OBJECT, data: erase}
+
+  platform:
+    api: 192.0.2.64
+    pods: 198.19.0.0/18
+    services: 198.19.64.0/20
+    addresses: {gateway: 192.0.2.70}
+    machines:
+      - {name: platform-0, role: control-plane, address: 192.0.2.61, cpus: 4, memory_gib: 8, system_disk_gib: 40}
+      - name: platform-worker-0
+        role: worker
+        address: 192.0.2.65
+        storage_address: 198.51.100.65
+        cpus: 8
+        memory_gib: 32
+        system_disk_gib: 100
+        disks:
+          - {path: /dev/disk/by-id/nvme-EXAMPLE_PLATFORM, data: erase}

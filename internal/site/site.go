@@ -1,0 +1,143 @@
+// Package site reads the site file, the description of everything nautikon
+// builds.
+package site
+
+import (
+	"cmp"
+	_ "embed"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+)
+
+// Example is a site file with comments.
+//
+//go:embed example.yaml
+var Example []byte
+
+// Site is what the site file says.
+type Site struct {
+	Name       string `yaml:"name"`
+	Zone       string `yaml:"zone"`
+	Kubernetes string `yaml:"kubernetes"`
+	Admin      struct {
+		User    string   `yaml:"user"`
+		SSHKeys []string `yaml:"ssh_keys"`
+	} `yaml:"admin"`
+	Host struct {
+		SSH     string  `yaml:"ssh"`
+		Address Address `yaml:"address"`
+	} `yaml:"host"`
+	Network struct {
+		Machines Network `yaml:"machines"`
+		DHCP     struct {
+			First Address `yaml:"first"`
+			Last  Address `yaml:"last"`
+		} `yaml:"dhcp"`
+		Storage Network `yaml:"storage"` // the zero value if there is none
+		Uplink  Network `yaml:"uplink"`  // the same
+	} `yaml:"network"`
+	Services struct {
+		Gateway  Address            `yaml:"gateway"` // the zero value if the site has all its services
+		Keeper   Address            `yaml:"keeper"`  // the same
+		Existing map[Service]string `yaml:"existing"`
+	} `yaml:"services"`
+	Clusters struct {
+		Management Cluster `yaml:"management"`
+		Storage    Cluster `yaml:"storage"`
+		Platform   Cluster `yaml:"platform"`
+	} `yaml:"clusters"`
+}
+
+// Cluster is one Kubernetes cluster.
+type Cluster struct {
+	API       Address            `yaml:"api"`
+	Pods      Network            `yaml:"pods"`
+	Services  Network            `yaml:"services"`
+	Addresses map[string]Address `yaml:"addresses"` // what it serves beside its machines
+	Machines  []Machine          `yaml:"machines"`
+}
+
+// Machine is one virtual machine.
+type Machine struct {
+	Name           string  `yaml:"name"`
+	Role           Role    `yaml:"role"`
+	Tier           string  `yaml:"tier"` // of files; only for Block and File
+	Address        Address `yaml:"address"`
+	StorageAddress Address `yaml:"storage_address"` // the zero value if there is none
+	CPUs           Count   `yaml:"cpus"`
+	MemoryGiB      Count   `yaml:"memory_gib"`
+	SystemDiskGiB  Count   `yaml:"system_disk_gib"`
+	Disks          []Disk  `yaml:"disks"`
+}
+
+// Disk is a disk or partition of the host that a machine gets.
+type Disk struct {
+	Path string `yaml:"path"`
+	Data Data   `yaml:"data"`
+}
+
+// NamedCluster is a cluster with its name in the site file.
+type NamedCluster struct {
+	Name string
+	*Cluster
+}
+
+// InOrder returns the clusters in the order in which they are built.
+func (s *Site) InOrder() []NamedCluster {
+	return []NamedCluster{
+		{"management", &s.Clusters.Management},
+		{storageCluster, &s.Clusters.Storage},
+		{"platform", &s.Clusters.Platform},
+	}
+}
+
+// HostName returns the host's name, without the user who logs in.
+func (s *Site) HostName() string {
+	return s.Host.SSH[strings.LastIndex(s.Host.SSH, "@")+1:]
+}
+
+const storageCluster = "storage"
+
+// MachineDisk is a disk with the name of the machine that gets it.
+type MachineDisk struct {
+	Disk
+	Machine string
+}
+
+// Disks returns every disk of the host that the site file names.
+func (s *Site) Disks() []MachineDisk {
+	var disks []MachineDisk
+	for _, c := range s.InOrder() {
+		for _, m := range c.Machines {
+			for _, d := range m.Disks {
+				disks = append(disks, MachineDisk{d, m.Name})
+			}
+		}
+	}
+	return disks
+}
+
+// Read reads the site file. Its error has a line for every mistake in the
+// file, and each line starts with the place: site.yaml:12: ...
+func Read(path string) (*Site, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	s, root, mistakes := parse(data)
+	if len(mistakes) == 0 {
+		mistakes = check(s, root)
+	}
+	if len(mistakes) == 0 {
+		return s, nil
+	}
+	slices.SortStableFunc(mistakes, func(a, b mistake) int { return cmp.Compare(a.line, b.line) })
+	errs := make([]error, len(mistakes))
+	for i, m := range mistakes {
+		errs[i] = fmt.Errorf("%s:%d: %s", path, m.line, m.text)
+	}
+	return nil, errors.Join(errs...)
+}

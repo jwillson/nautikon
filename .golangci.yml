@@ -1,0 +1,32 @@
+version: "2"
+
+linters:
+  # These come on top of golangci-lint's standard set.
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - exhaustive
+    - nolintlint
+  settings:
+    depguard:
+      rules:
+        programs:
+          files:
+            - "!**/internal/run/*.go"
+          deny:
+            - pkg: os/exec
+              desc: start programs with internal/run, so that tests can replace it
+    errcheck:
+      check-blank: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+formatters:
+  enable:
+    - gofmt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

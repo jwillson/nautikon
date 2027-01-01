@@ -1,0 +1,74 @@
+package cli
+
+import (
+	"bytes"
+	"fmt"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/jwillson/nautikon/internal/site"
+)
+
+func checkCommand() *cobra.Command {
+	var path string
+	cmd := &cobra.Command{
+		Use:   "check",
+		Short: "Check the site file and list the disks it would erase. Changes nothing",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := site.Read(path)
+			if err != nil {
+				return err
+			}
+			text, err := summary(s)
+			if err != nil {
+				return err
+			}
+			_, err = cmd.OutOrStdout().Write(text)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&path, "site", "site.yaml", "the file to check")
+	return cmd
+}
+
+// summary says what the site file would build, and what it would erase.
+func summary(s *site.Site) ([]byte, error) {
+	clusters, machines := s.InOrder(), 0
+	for _, c := range clusters {
+		machines += len(c.Machines)
+	}
+	disks := map[site.Data][]site.MachineDisk{}
+	for _, d := range s.Disks() {
+		disks[d.Data] = append(disks[d.Data], d)
+	}
+
+	var out bytes.Buffer
+	fmt.Fprintf(&out, "%s is in order: %d clusters with %d machines. Nothing was changed.\n\n", s.Name, len(clusters), machines)
+	if len(disks[site.Erase]) == 0 {
+		fmt.Fprintf(&out, "Building it would erase no disk of %s.\n", s.HostName())
+	} else {
+		fmt.Fprintf(&out, "Building it would ERASE these disks of %s:\n", s.HostName())
+		if err := list(&out, disks[site.Erase]); err != nil {
+			return nil, err
+		}
+	}
+	if len(disks[site.Keep]) > 0 {
+		fmt.Fprint(&out, "\nIt would use these with the data that is on them:\n")
+		if err := list(&out, disks[site.Keep]); err != nil {
+			return nil, err
+		}
+	}
+	return out.Bytes(), nil
+}
+
+func list(out *bytes.Buffer, disks []site.MachineDisk) error {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	for _, d := range disks {
+		if _, err := fmt.Fprintf(w, "  %s\tfor %s\n", d.Path, d.Machine); err != nil {
+			return err
+		}
+	}
+	return w.Flush()
+}
