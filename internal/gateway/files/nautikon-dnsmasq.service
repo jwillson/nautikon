@@ -1,0 +1,17 @@
+# Written by nautikon.
+[Unit]
+Description=DHCP and DNS for the site
+Wants=network-online.target
+After=network-online.target nftables.service
+Requires=nftables.service
+
+[Service]
+# It goes into the background as soon as it works, and not before.
+Type=forking
+PIDFile=/run/nautikon-dnsmasq.pid
+ExecStart=/usr/sbin/dnsmasq --conf-file=/etc/nautikon/dnsmasq.conf --pid-file=/run/nautikon-dnsmasq.pid
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

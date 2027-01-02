@@ -1,0 +1,224 @@
+// Package remotetest starts an Ubuntu machine for tests. It is a container, and its
+// networks are inside it, so it needs neither root nor the internet.
+package remotetest
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/jwillson/nautikon/internal/remote"
+	"github.com/jwillson/nautikon/internal/run"
+)
+
+// The image has what Ubuntu's image for servers has, as far as nautikon uses it, and
+// what the tests need. dnsmasq-base is only in a package source, like on a new machine.
+const containerfile = `
+FROM docker.io/library/ubuntu:26.04
+RUN export DEBIAN_FRONTEND=noninteractive && apt-get -qq update && apt-get -qq install -y --no-install-recommends \
+    systemd systemd-sysv systemd-resolved dbus openssh-server sudo iproute2 chrony git nftables curl \
+    bind9-dnsutils ca-certificates dnsmasq-base dhcpcd-base iputils-ping netcat-openbsd >/dev/null \
+ && mkdir /packages && cd /packages && apt-get -qq download dnsmasq-base && dpkg -x *.deb /opt/outside \
+ && { dpkg-deb -f *.deb && echo "Filename: ./$(ls *.deb)" && echo "Size: $(stat -c %s *.deb)" \
+      && echo "SHA256: $(sha256sum *.deb | cut -d' ' -f1)"; } >Packages \
+ && apt-get -qq purge -y dnsmasq-base >/dev/null && rm -r /var/lib/apt/lists /etc/apt/sources.list.d/* /etc/ssh/ssh_host_* \
+ && echo 'deb [trusted=yes] file:/packages ./' >/etc/apt/sources.list \
+ && systemctl -q mask console-getty systemd-networkd sys-kernel-config.mount sys-kernel-debug.mount sys-kernel-tracing.mount \
+    proc-sys-fs-binfmt_misc.automount systemd-modules-load
+# Here chrony may not set the clock, and Ubuntu's service wouldn't even start it. It also
+# runs from another path: AppArmor would know the real one and keep systemd from stopping it.
+RUN cp /usr/sbin/chronyd /opt/chronyd && mkdir /etc/systemd/system/chrony.service.d \
+ && printf '[Unit]\nConditionVirtualization=\n[Service]\nExecStart=\nExecStart=!/opt/chronyd -n -x -F 1\n' >/etc/systemd/system/chrony.service.d/test.conf
+CMD ["/sbin/init"]
+`
+
+// Machine is a gateway with the addresses 192.0.2.1 and 203.0.113.37, and with
+// three networks around it.
+type Machine struct {
+	remote.Machine
+	id string
+}
+
+// The networks.
+const (
+	Gateway = ""        // the machine itself
+	Host    = "host"    // the site's host, 192.0.2.2. nautikon logs in from here
+	Behind  = "behind"  // a machine of the site that has no address yet
+	Outside = "outside" // the rest of the world: 203.0.113.1 and a few other addresses
+)
+
+const networks = `
+at() { nsenter --net=/run/netns/"$1" "${@:2}"; }
+link() { # name, network, its name there
+	ip link add "$1" type veth peer name "$3" netns "$2"
+	ip link set "$1" up
+	at "$2" ip link set "$3" up
+}
+for n in host behind outside; do
+	ip netns add $n
+	at $n ip link set lo up
+done
+link machines host gateway
+link uplink outside uplink
+ip address add 192.0.2.1/24 dev machines
+ip address add 203.0.113.37/24 dev uplink
+ip route add default via 203.0.113.1
+
+at host ip link add bridge up type bridge
+at host ip link set gateway master bridge
+at host ip address add 192.0.2.2/24 dev bridge
+at host ip link add behind up master bridge type veth peer name card netns behind
+at behind ip link set card up
+
+at outside ip address add 203.0.113.1/24 dev uplink
+for a in 198.51.100.7 10.0.0.0 172.16.0.0 192.168.0.0 100.64.0.0; do
+	at outside ip address add $a/32 dev lo
+done
+`
+
+// door lets the test in to the machine's ssh, as if it came from the site's host.
+const door = `
+systemd-run --quiet --unit=door --socket-property=ListenStream=/door/ssh nsenter --net=/run/netns/host /usr/lib/systemd/systemd-socket-proxyd 192.0.2.1:22
+`
+
+// Start starts a machine, which goes when the test ends. Without podman it skips the
+// test, but not in CI.
+func Start(t *testing.T) *Machine {
+	t.Helper()
+	login, _, public := newKey(t)
+	host, private, _ := newKey(t)
+	image := build(t)
+	dir := t.TempDir()
+	// The time limit is for a test that was killed.
+	id, err := podman(t.Context(), "", "run", "--detach", "--rm", "--timeout=900", "--privileged", "--systemd=always", "--network=none", "--volume="+dir+":/door", image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Machine{id: strings.TrimSpace(id)}
+	t.Cleanup(func() {
+		if _, err := podman(context.Background(), "", "rm", "--force", "--time=0", m.id); err != nil {
+			t.Error(err)
+		}
+	})
+	setup := networks + `
+cat >/etc/ssh/ssh_host_ed25519_key
+chmod 600 /etc/ssh/ssh_host_ed25519_key
+useradd --create-home --shell /bin/bash nautikon
+echo 'nautikon ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/nautikon
+install -d -o nautikon /home/nautikon/.ssh
+echo '` + public + `' >/home/nautikon/.ssh/authorized_keys
+systemctl --quiet is-system-running --wait || true
+systemctl restart ssh` + door
+	if _, err := podman(t.Context(), private, "exec", "--interactive", m.id, "bash", "-euc", setup); err != nil {
+		t.Fatal(err)
+	}
+	m.Machine = remote.Machine{
+		Name: "example-gateway", Address: forward(t, filepath.Join(dir, "ssh")), User: "nautikon", Login: login, HostKey: host.PublicKey(),
+	}
+	return m
+}
+
+// In runs a script in one of the networks and returns what it prints, together with
+// its complaints.
+func (m *Machine) In(ctx context.Context, network, script string) (string, error) {
+	args := []string{"exec", m.id}
+	if network != Gateway {
+		args = append(args, "nsenter", "--net=/run/netns/"+network)
+	}
+	return podman(ctx, "", append(args, "bash", "-euo", "pipefail", "-c", script)...)
+}
+
+// forward returns an address that leads to a socket.
+func forward(t *testing.T, socket string) netip.AddrPort {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			machine, err := net.Dial("unix", socket)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			// Either side can end the connection, and then both ends close.
+			pass := func(to, from net.Conn) {
+				_, _ = io.Copy(to, from) //nolint:errcheck // see above
+				_ = to.Close()           //nolint:errcheck // see above
+			}
+			wg.Go(func() { pass(machine, conn) })
+			wg.Go(func() { pass(conn, machine) })
+		}
+	})
+	t.Cleanup(func() {
+		if err := listener.Close(); err != nil {
+			t.Error(err)
+		}
+		wg.Wait()
+	})
+	return netip.MustParseAddrPort(listener.Addr().String())
+}
+
+// build returns the name of the image. Podman keeps it for the next time.
+func build(t *testing.T) string {
+	t.Helper()
+	if !run.Find("podman") {
+		if os.Getenv("CI") != "" {
+			t.Fatal("podman is missing")
+		}
+		t.Skip("only with podman")
+	}
+	name := fmt.Sprintf("localhost/nautikon-test:%.6x", sha256.Sum256([]byte(containerfile)))
+	if _, err := podman(t.Context(), "", "image", "exists", name); err != nil {
+		if _, err := podman(t.Context(), containerfile, "build", "--quiet", "--tag="+name, "-"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return name
+}
+
+func podman(ctx context.Context, input string, args ...string) (string, error) {
+	var out strings.Builder
+	err := run.Run(ctx, run.Cmd{Args: append([]string{"podman"}, args...), Stdin: strings.NewReader(input), Stdout: &out, Stderr: &out})
+	if err != nil {
+		err = errors.Join(err, errors.New(out.String()))
+	}
+	return out.String(), err
+}
+
+// newKey makes a key for ssh, and its two parts as text.
+func newKey(t *testing.T) (key ssh.Signer, private, public string) {
+	t.Helper()
+	_, secret, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key, err = ssh.NewSignerFromKey(secret); err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(secret, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, string(pem.EncodeToMemory(block)), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey())))
+}

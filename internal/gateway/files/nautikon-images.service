@@ -1,0 +1,17 @@
+# Written by nautikon.
+[Unit]
+Description=Images from which the machines are installed
+Wants=network-online.target
+After=network-online.target nftables.service
+Requires=nftables.service
+RequiresMountsFor=/srv
+
+[Service]
+ExecStart=/usr/local/bin/nautikon serve images /srv/images --listen {{.Site.Services.Gateway}}:8088
+DynamicUser=yes
+CapabilityBoundingSet=
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
