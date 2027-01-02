@@ -10,8 +10,6 @@ sudo apt-get install -y -q libvirt-daemon-system libvirt-clients qemu-system-x86
 sudo apt-get install -y -q bind9-dnsutils chrony dhcpcd-base
 "$(dirname "$0")/sops.sh"
 sudo usermod -aG libvirt "$USER"
-# One of them fits the processor.
-sudo modprobe kvm_amd || sudo modprobe kvm_intel
 
 # The network outside, as the site file has it, with a way to the internet.
 sudo ip link add outside type bridge

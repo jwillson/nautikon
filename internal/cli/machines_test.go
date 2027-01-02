@@ -39,6 +39,10 @@ func (h largeHost) Open(name string) (fs.File, error) {
 	return h.FS.Open(name)
 }
 
+// Without it, somebody who wants to know whether a file is there has to open it, which not
+// everybody may do with /dev/kvm.
+func (h largeHost) Stat(name string) (fs.FileInfo, error) { return fs.Stat(h.FS, name) }
+
 func (h largeHost) ReadLink(name string) (string, error)   { return fs.ReadLink(h.FS, name) }
 func (h largeHost) Lstat(name string) (fs.FileInfo, error) { return fs.Lstat(h.FS, name) }
 
