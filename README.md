@@ -1,8 +1,8 @@
 # nautikon
 opinionated kubernetes platform stack, tailored for hpc/ml/ai
 
-**Early work.** nautikon can read and check the description of a site, and make its git repository. It can't build one yet. [PLAN.md](PLAN.md) says
-what comes next.
+**Early work.** nautikon can check the description of a site, make its git repository, and build its network and its gateway.
+The clusters are still to come. [PLAN.md](PLAN.md) says what is next.
 
 ## Try it
 
@@ -19,6 +19,36 @@ go build ./cmd/nautikon
 None of them changes anything on the host, and `init` never overwrites a file. `check` reports every mistake with its line,
 and reads only the file. `doctor` looks at the host: programs, memory, room, networks, and whether each disk in the file is
 there and not in use.
+
+## Building a site
+
+```sh
+./nautikon secrets --to secrets      # makes the site's keys. Keep a copy of this folder
+./nautikon apply --secrets secrets   # builds the site, or whatever is missing of it
+```
+
+`apply` looks at each part first, and makes only what is missing or not as the site file says. So it can be stopped at any
+time and started again, and it also brings a changed site file to a site that runs. It starts nothing while the host lacks
+something, and never touches a virtual machine or network that it didn't make.
+
+So far it builds the machines' network, and one machine with Ubuntu, called `<site>-gateway`. What the site has already, by
+`services.existing`, it leaves out:
+
+- **Router and firewall.** The machines reach the internet, but no private network outside, except those in
+  `network.uplink.allow`. From outside, people reach what the platform serves, and nothing else.
+- **DNS and DHCP.** It knows the names of everything in the site's zone, and gives addresses to machines while they are installed.
+- **Time, git and images.** The git repository is the one from which the clusters get everything. Nobody can remove
+  something from its history, and the clusters can only read it.
+
+The git repository and the images are on a disk of their own, which a new gateway takes over. `apply` doesn't change the size
+or the addresses of a gateway that is there. To change them, remove the machine with `virsh` and delete its
+`system.qcow2`. The next `apply` makes it again.
+
+People outside need two things that nautikon can't do for the site, here with the addresses of the example:
+
+- **The zone.** The DNS server for `example.org` hands `k8s.example.org` over to the gateway's address outside:
+  `k8s.example.org. NS ns.k8s.example.org.` and `ns.k8s.example.org. A 203.0.113.37`.
+- **The way in.** The router outside sends everything for the machines' network, `192.0.2.0/24`, to that same address.
 
 ## A site's git repository
 

@@ -1,0 +1,51 @@
+# A small site for the test with real virtual machines. test/host.sh makes the host for it.
+name: small
+zone: k8s.example.org
+kubernetes: v1.38.0
+
+admin:
+  user: admin
+  ssh_keys:
+    - ADMIN
+
+host:
+  address: 192.0.2.2
+  images: /srv/nautikon
+
+network:
+  machines: 192.0.2.0/24
+  dhcp: {first: 192.0.2.150, last: 192.0.2.200}
+  uplink: {interface: outside, network: 203.0.113.0/24, router: 203.0.113.1, gateway: 203.0.113.37}
+
+services:
+  gateway: 192.0.2.1
+  keeper: 192.0.2.12
+
+clusters:
+  management:
+    api: 192.0.2.44
+    pods: 198.18.0.0/18
+    services: 198.18.64.0/20
+    addresses: {boot: 192.0.2.45, files: 192.0.2.46, boot-source: 192.0.2.47}
+    machines:
+      - {name: management-0, role: control-plane, address: 192.0.2.41, cpus: 2, memory_gib: 2, system_disk_gib: 20}
+
+  storage:
+    api: 192.0.2.84
+    pods: 198.18.128.0/18
+    services: 198.18.192.0/20
+    addresses: {s3: 192.0.2.89}
+    machines:
+      - {name: storage-0, role: control-plane, address: 192.0.2.81, cpus: 2, memory_gib: 2, system_disk_gib: 20}
+      - {name: storage-object-0, role: object, address: 192.0.2.90, cpus: 1, memory_gib: 1, system_disk_gib: 20, disks: [{path: /dev/disk/by-id/nautikon-test-0, data: erase}]}
+      - {name: storage-object-1, role: object, address: 192.0.2.91, cpus: 1, memory_gib: 1, system_disk_gib: 20, disks: [{path: /dev/disk/by-id/nautikon-test-1, data: erase}]}
+      - {name: storage-object-2, role: object, address: 192.0.2.92, cpus: 1, memory_gib: 1, system_disk_gib: 20, disks: [{path: /dev/disk/by-id/nautikon-test-2, data: erase}]}
+
+  platform:
+    api: 192.0.2.64
+    pods: 198.19.0.0/18
+    services: 198.19.64.0/20
+    load_balancers: {first: 192.0.2.70, last: 192.0.2.79}
+    addresses: {gateway: 192.0.2.70, slurm-login: 192.0.2.71}
+    machines:
+      - {name: platform-0, role: control-plane, address: 192.0.2.61, cpus: 2, memory_gib: 2, system_disk_gib: 20}

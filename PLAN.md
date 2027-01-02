@@ -164,7 +164,8 @@ Started on 2027-01-01. These are Claude's choices, to look at with the result.
 | 3e | The temporary cluster, made by koptes, with the release's management part | Everything that Flux delivers is ready |
 | 3f | The management cluster. It takes over itself, and the temporary one goes | No machine restarts while it changes hands |
 
-After each part, the run is killed at a random point and started again.
+After each part, the run is killed at a random point and started again. CI does this with real virtual machines
+(`test/host.sh` and `TestRealMachines`).
 
 What the release asks of nautikon in parts that are still to come:
 

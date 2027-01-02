@@ -18,6 +18,6 @@ func main() {
 	context.AfterFunc(ctx, stop)
 
 	info, _ := debug.ReadBuildInfo() // nil if there is none
-	app := cli.App{Stdout: os.Stdout, Stderr: os.Stderr, BuildInfo: info, Host: host.ThisSystem}
+	app := cli.App{Stdout: os.Stdout, Stderr: os.Stderr, BuildInfo: info, Host: host.ThisSystem, Program: "/proc/self/exe"}
 	os.Exit(app.Run(ctx, os.Args[1:]))
 }

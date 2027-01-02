@@ -23,6 +23,7 @@ import (
 
 	"github.com/jwillson/nautikon/internal/remote"
 	"github.com/jwillson/nautikon/internal/run"
+	"github.com/jwillson/nautikon/internal/secrets"
 )
 
 // The image has what Ubuntu's image for servers has, as far as nautikon uses it, and
@@ -43,6 +44,8 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get -qq update && apt-get -qq i
 # runs from another path: AppArmor would know the real one and keep systemd from stopping it.
 RUN cp /usr/sbin/chronyd /opt/chronyd && mkdir /etc/systemd/system/chrony.service.d \
  && printf '[Unit]\nConditionVirtualization=\n[Service]\nExecStart=\nExecStart=!/opt/chronyd -n -x -F 1\n' >/etc/systemd/system/chrony.service.d/test.conf
+# cloud-init has nothing to do here, and says so.
+RUN printf '#!/bin/sh\necho "{\\"status\\": \\"done\\"}"\n' >/usr/bin/cloud-init && chmod +x /usr/bin/cloud-init
 CMD ["/sbin/init"]
 `
 
@@ -99,8 +102,12 @@ systemd-run --quiet --unit=door --socket-property=ListenStream=/door/ssh nsenter
 // test, but not in CI.
 func Start(t *testing.T) *Machine {
 	t.Helper()
-	login, _, public := newKey(t)
-	host, private, _ := newKey(t)
+	return StartWith(t, newKey(t), newKey(t))
+}
+
+// StartWith starts a machine with these keys: the one that it lets in, and its own.
+func StartWith(t *testing.T, login, host secrets.SSHKey) *Machine {
+	t.Helper()
 	image := build(t)
 	dir := t.TempDir()
 	// The time limit is for a test that was killed.
@@ -120,17 +127,29 @@ chmod 600 /etc/ssh/ssh_host_ed25519_key
 useradd --create-home --shell /bin/bash nautikon
 echo 'nautikon ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/nautikon
 install -d -o nautikon /home/nautikon/.ssh
-echo '` + public + `' >/home/nautikon/.ssh/authorized_keys
+echo '` + login.Public + `' >/home/nautikon/.ssh/authorized_keys
+mount -t tmpfs data /srv
 timeout 60 bash -c 'until busctl status >/dev/null 2>&1; do sleep 0.1; done'
 systemctl --quiet is-system-running --wait || true
 systemctl restart ssh` + door
-	if _, err := podman(t.Context(), private, "exec", "--interactive", m.id, "bash", "-euc", setup); err != nil {
+	if _, err := podman(t.Context(), host.Private, "exec", "--interactive", m.id, "bash", "-euc", setup); err != nil {
 		t.Fatal(err)
 	}
 	m.Machine = remote.Machine{
 		Name: "example-gateway", Address: forward(t, filepath.Join(dir, "ssh")), User: "nautikon", Login: login, HostKey: host.PublicKey(),
 	}
 	return m
+}
+
+// Program builds nautikon as a release has it, and returns the path.
+func Program(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "nautikon")
+	err := run.Run(t.Context(), run.Cmd{Args: []string{"go", "build", "-o", path, "github.com/jwillson/nautikon/cmd/nautikon"}, Env: []string{"CGO_ENABLED=0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // In runs a script in one of the networks and returns what it prints, together with
@@ -207,19 +226,19 @@ func podman(ctx context.Context, input string, args ...string) (string, error) {
 	return out.String(), err
 }
 
-// newKey makes a key for ssh, and its two parts as text.
-func newKey(t *testing.T) (key ssh.Signer, private, public string) {
+func newKey(t *testing.T) secrets.SSHKey {
 	t.Helper()
 	_, secret, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if key, err = ssh.NewSignerFromKey(secret); err != nil {
+	key, err := ssh.NewSignerFromKey(secret)
+	if err != nil {
 		t.Fatal(err)
 	}
 	block, err := ssh.MarshalPrivateKey(secret, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return key, string(pem.EncodeToMemory(block)), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey())))
+	return secrets.SSHKey{Signer: key, Private: string(pem.EncodeToMemory(block)), Public: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey())))}
 }

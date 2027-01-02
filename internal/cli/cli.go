@@ -17,6 +17,7 @@ type App struct {
 	Stdout, Stderr io.Writer
 	BuildInfo      *debug.BuildInfo // of this program; nil if there is none
 	Host           host.System
+	Program        string // the path of nautikon itself, which also runs on the gateway
 }
 
 // Run runs one command line and returns the exit code.
@@ -27,7 +28,7 @@ func (a App) Run(ctx context.Context, args []string) int {
 		SilenceErrors: true, // printed below, the same way for every command
 		SilenceUsage:  true,
 	}
-	root.AddCommand(initCommand(), checkCommand(), a.doctorCommand(), secretsCommand(), renderCommand(), updateCommand(), serveCommand(), versionCommand(a.BuildInfo))
+	root.AddCommand(initCommand(), checkCommand(), a.doctorCommand(), secretsCommand(), a.applyCommand(), renderCommand(), updateCommand(), serveCommand(), versionCommand(a.BuildInfo))
 	root.SetOut(a.Stdout)
 	root.SetErr(a.Stderr)
 	// With nil, cobra would read the arguments of the process.

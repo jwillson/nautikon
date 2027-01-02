@@ -56,9 +56,7 @@ jobs:
         # virsh brings a libvirt for tests along.
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q acl cloud-init libvirt-clients qemu-utils
-          curl -fsSLo "$RUNNER_TEMP/sops" https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
-          echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  $RUNNER_TEMP/sops" | sha256sum -c
-          sudo install "$RUNNER_TEMP/sops" /usr/local/bin/sops
+          test/sops.sh
       - name: test
         run: go test -race ./...
       - name: the program builds, and knows its commit
@@ -66,6 +64,23 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/" ./cmd/nautikon
           "$RUNNER_TEMP/nautikon" version | tee version.txt
           grep -F "(commit $(git rev-parse --short=12 HEAD))" version.txt
+
+  machines:
+    # With real virtual machines: runs that are killed at any moment, a restart of the
+    # gateway, and a new one with the data of the old one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: test/host.sh
+      - name: test
+        # sg: the user is in the group libvirt only since the last step.
+        env:
+          NAUTIKON_TEST_MACHINES: 'yes'
+        run: sg libvirt -c "$(which go) test -v -timeout 25m -run TestRealMachines ./internal/cli"
 
   vulnerabilities:
     # Known security holes in what the program uses. Weekly, because new ones
@@ -84,7 +99,7 @@ jobs:
   report:
     # Nobody watches the weekly run, so a failure opens an issue.
     if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    needs: [go, vulnerabilities]
+    needs: [go, machines, vulnerabilities]
     runs-on: ubuntu-latest
     permissions:
       issues: write

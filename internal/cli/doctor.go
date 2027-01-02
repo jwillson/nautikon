@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -9,6 +10,26 @@ import (
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/site"
 )
+
+// lacks says whether the host can't do without what was found missing.
+func lacks(f host.Finding) bool { return f.Err != nil && !f.Minor }
+
+// show prints what doctor found, with what helps in the lines below.
+func show(out io.Writer, f host.Finding) error {
+	word := "ok"
+	switch {
+	case lacks(f):
+		word = "missing"
+	case f.Err != nil:
+		word = "better"
+	}
+	text := fmt.Sprintf("%-8s %s", word, f.Need)
+	if f.Err != nil {
+		text += "\n" + f.Err.Error()
+	}
+	_, err := fmt.Fprintln(out, strings.ReplaceAll(text, "\n", "\n           "))
+	return err
+}
 
 func (a App) doctorCommand() *cobra.Command {
 	var path string
@@ -24,21 +45,10 @@ func (a App) doctorCommand() *cobra.Command {
 			_, findings := host.Examine(cmd.Context(), a.Host, s)
 			out, ready := cmd.OutOrStdout(), true
 			for _, f := range findings {
-				word := "ok"
-				switch {
-				case f.Err == nil:
-				case f.Minor:
-					word = "better"
-				default:
-					word, ready = "missing", false
-				}
-				text := fmt.Sprintf("%-8s %s", word, f.Need)
-				if f.Err != nil {
-					text += "\n" + f.Err.Error()
-				}
-				if _, err := fmt.Fprintln(out, strings.ReplaceAll(text, "\n", "\n           ")); err != nil {
+				if err := show(out, f); err != nil {
 					return err
 				}
+				ready = ready && !lacks(f)
 			}
 			if !ready {
 				return fmt.Errorf("nautikon can't build %s on this host yet. Run nautikon doctor again after each change, because one thing that is missing can hide another", s.Name)

@@ -13,7 +13,6 @@ import (
 
 	"github.com/jwillson/nautikon/internal/gateway"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
-	"github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/site"
 )
 
@@ -38,14 +37,9 @@ func example(t *testing.T, changes ...string) *site.Site {
 	return s
 }
 
-// program builds nautikon as a release has it.
 func program(t *testing.T) []byte {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "nautikon")
-	if err := run.Run(t.Context(), run.Cmd{Args: []string{"go", "build", "-o", path, "../../cmd/nautikon"}, Env: []string{"CGO_ENABLED=0"}}); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(remotetest.Program(t))
 	if err != nil {
 		t.Fatal(err)
 	}
