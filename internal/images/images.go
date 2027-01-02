@@ -7,7 +7,8 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"time"
+
+	"github.com/jwillson/nautikon/internal/web"
 )
 
 // Serve lets everybody read the files in a folder, and nothing outside it, until the
@@ -19,13 +20,5 @@ func Serve(ctx context.Context, listener net.Listener, dir string) error {
 	}
 	files := http.NewServeMux()
 	files.Handle("GET /", http.FileServerFS(folder.FS()))
-	server := &http.Server{Handler: files, ReadHeaderTimeout: 10 * time.Second}
-	stop := context.AfterFunc(ctx, func() {
-		_ = server.Close() //nolint:errcheck // Serve returns it too
-	})
-	defer stop()
-	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-		return errors.Join(err, folder.Close())
-	}
-	return folder.Close()
+	return errors.Join(web.Serve(ctx, listener, files), folder.Close())
 }

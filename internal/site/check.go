@@ -374,6 +374,12 @@ func (k *checker) services() {
 			k.add(place{"services", "alerts_prefix"}, "%q can't be services.alerts_prefix: %s", prefix, bad)
 		}
 	}
+	if where := k.Services.Heartbeat; where != "" {
+		if address, err := url.Parse(where); err != nil || address.Scheme != "https" && address.Scheme != "http" || address.Hostname() == "" {
+			// Without the value, which is secret.
+			k.add(place{"services", "heartbeat"}, "services.heartbeat is not an address such as https://heartbeat.example.org/name")
+		}
+	}
 	k.serviceMachine("gateway", k.Services.Gateway, gatewayServices)
 	k.serviceMachine("keeper", k.Services.Keeper, keeperServices)
 	if _, ok := k.Services.Existing[watchdog]; !ok && !k.Services.Gateway.IsValid() && !k.Services.Keeper.IsValid() {

@@ -37,6 +37,8 @@ network:
 services:
   gateway: 192.0.2.1  # router, dhcp, dns, time, git, images and watchdog, which notices when alerts stop
   keeper: 192.0.2.12  # unseal and alerts. Their topics start with the site's name, or with an optional alerts_prefix
+  # optional: an address outside that the watchdog calls every minute. Whoever is there tells you when the calls stop,
+  # because the whole host is off. For example: heartbeat: https://heartbeat.example.org/name
   # What the site has already, by name. nautikon then leaves it out. For example:
   #   existing:
   #     dns: 192.0.2.53

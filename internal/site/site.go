@@ -55,6 +55,9 @@ type Site struct {
 		Existing map[Service]string `yaml:"existing"`
 		// The topics of the alerts start with it. Empty for the site's name.
 		AlertsPrefix string `yaml:"alerts_prefix"`
+		// An address outside that the watchdog calls. Empty if there is none, and secret
+		// otherwise.
+		Heartbeat string `yaml:"heartbeat"`
 	} `yaml:"services"`
 	Clusters struct {
 		Management Cluster `yaml:"management"`
