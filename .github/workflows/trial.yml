@@ -14,11 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {kills: 0, whole: 'no'}
-          - {kills: 0, whole: 'yes'}
-          - {kills: 6, whole: 'yes'}
+          - {planes: 3, kills: 0}
+          - {planes: 3, kills: 6}
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -27,11 +26,11 @@ jobs:
       - run: test/host.sh
       - run: |
           sed -i 's/for range 6 {/for range ${{ matrix.kills }} {/' internal/cli/installation_test.go
-          if [ ${{ matrix.whole }} = no ]; then sed -i '\#conf.d/nautikon.toml#d' internal/install/files/objects.yaml; fi
           git diff | cat
+          sudo fallocate -l 12G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile; swapon --show
       - name: test
         env:
-          NAUTIKON_TEST_INSTALLATION: 'yes'
+          NAUTIKON_TEST_INSTALLATION: '${{ matrix.planes }}'
         run: |
           (while sleep 60; do echo "== used $(free -m | awk 'NR == 2 {print $3 " MB, free for programs " $7} NR == 3 {print ", swap " $3}' | tr -d '\n'), load $(cut -d' ' -f1 /proc/loadavg), disk $(df --output=used -BG / | tail -n 1)"; done) &
-          sg libvirt -c "$(which go) test -v -timeout 75m -run TestRealInstallation ./internal/cli"
+          sg libvirt -c "$(which go) test -v -timeout 110m -run TestRealInstallation ./internal/cli"

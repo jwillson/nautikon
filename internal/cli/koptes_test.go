@@ -159,7 +159,7 @@ func (k koptes) make(ctx context.Context) error {
 	}
 	return k.libvirt.Define(ctx, libvirt.Spec{
 		Name: node.Name, UUID: itsUUID, CPUs: node.CPUs,
-		Memory: min(node.Memory>>10, 5), // the computer of the test has 16 GiB for all machines
+		Memory: min(node.Memory>>10, 4), // the computer of the test has 16 GiB for all machines
 		Disks:  []libvirt.Disk{{File: k.file("system.qcow2"), Base: k.Image, Serial: "system"}}, Seed: k.file("seeds/seed.iso"),
 		Cards: []libvirt.Card{{MAC: node.MAC, Network: k.Network.Name}}, Log: k.file("console.log"),
 	})

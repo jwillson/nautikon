@@ -1,10 +1,8 @@
 package cli
 
 import (
-	"maps"
 	"math/rand/v2"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,21 +12,29 @@ import (
 	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/kube"
 	program "github.com/jwillson/nautikon/internal/run"
+	"github.com/jwillson/nautikon/internal/site"
 )
 
 // TestRealInstallation has the real Cluster API and Tinkerbell install the management cluster of
-// test/site.yaml on a real virtual machine. Only the two programs that aren't public yet have
+// test/site.yaml on real virtual machines. Only the two programs that aren't public yet have
 // stand-ins: test/node-image.sh for ktistes, and koptes_test.go for koptes. This needs a computer
-// of its own.
+// of its own. The variable says how many control planes the cluster gets, 1 or 3.
 func TestRealInstallation(t *testing.T) {
-	if os.Getenv("NAUTIKON_TEST_INSTALLATION") == "" {
+	planes := os.Getenv("NAUTIKON_TEST_INSTALLATION")
+	if planes == "" {
 		t.Skip("only on a computer that test/host.sh has made ready")
 	}
 	h := newHost(t)
 	const image = "/srv/nautikon/node" // QEMU gets to it there
 	h.Log(h.must("../../test/node-image.sh", hosttest.Program(t, host.Ubuntu), "1.38.0", image))
-	h.describes(image+".qcow2", "NAUTIKON_TEST_KOPTES=yes exec "+program.Quote(os.Args[0])+` "$@"`,
-		"192.0.2.41, cpus: 2, memory_gib: 2", "192.0.2.41, cpus: 4, memory_gib: 5")
+	// GitHub's computers have 4 CPUs and 16 GiB for all machines together.
+	const one = "- {name: management-0, role: control-plane, address: 192.0.2.41, cpus: 2, memory_gib: 2, system_disk_gib: 20}"
+	machines := strings.Replace(one, "cpus: 2, memory_gib: 2", "cpus: 4, memory_gib: 5", 1)
+	if planes == "3" {
+		machines = strings.Replace(one, "memory_gib: 2", "memory_gib: 3", 1)
+		machines += "\n      " + strings.NewReplacer("-0", "-1", ".41", ".42").Replace(machines) + "\n      " + strings.NewReplacer("-0", "-2", ".41", ".43").Replace(machines)
+	}
+	h.describes(image+".qcow2", "NAUTIKON_TEST_KOPTES=yes exec "+program.Quote(os.Args[0])+` "$@"`, one, machines)
 	defer func() {
 		if t.Failed() {
 			h.look()
@@ -48,8 +54,8 @@ func TestRealInstallation(t *testing.T) {
 	if _, err := h.show(os.Stdout, apply...); err != nil {
 		t.Fatal(err)
 	}
-	if machines := h.must("virsh", "--connect", "qemu:///system", "list", "--all", "--name"); strings.Contains(machines, h.site().Temporary().Machines[0].Name) {
-		t.Errorf("the temporary cluster is still there: %s", machines)
+	if left := h.must("virsh", "--connect", "qemu:///system", "list", "--all", "--name"); strings.Contains(left, h.site().Temporary().Machines[0].Name) {
+		t.Errorf("the temporary cluster is still there: %s", left)
 	}
 	t.Log(h.kubectl("get", "nodes,pods", "--all-namespaces", "--output=wide"))
 	switched, started := h.switched(), h.started()
@@ -62,19 +68,19 @@ func TestRealInstallation(t *testing.T) {
 	}
 	nothing()
 	if now := h.started(); now != started {
-		t.Errorf("management-0 has started again: %s, and before %s", now, started)
+		t.Errorf("a machine has started again:\n%s\nand before\n%s", now, started)
 	}
 
 	// Then the power goes, at the moment when the cluster has got one more image.
 	h.kubectl("run", "just-now", "--image=public.ecr.aws/docker/library/busybox:1.38.0", "--", "sleep", "1000000")
 	h.kubectl("wait", "pod/just-now", "--for=condition=Ready", "--timeout=2m")
 	cut := time.Now()
-	names := append(slices.Collect(maps.Keys(realMachines)), "management-0")
-	for _, name := range names {
-		h.virsh("destroy", name)
+	all := append(h.site().ServiceMachines(), h.site().Clusters.Management.Machines...)
+	for _, m := range all {
+		h.virsh("destroy", m.Name)
 	}
-	for _, name := range names {
-		h.virsh("start", name)
+	for _, m := range all {
+		h.virsh("start", m.Name)
 	}
 	// The cluster comes back by itself. Only the keeper needs somebody.
 	h.comesBack(cut)
@@ -93,10 +99,10 @@ func (h realHost) switched() string {
 	return h.must("bash", "-c", "sudo journalctl --no-pager --output=cat _SYSTEMD_USER_UNIT=nautikon-small-power.service | grep 'switches\\|from the network' || true")
 }
 
-// started returns the ID that the machine of the management cluster has got when it started.
+// started returns the IDs that the machines of the management cluster have got when they started.
 func (h realHost) started() string {
 	h.Helper()
-	return h.kubectl("get", "node", "management-0", "--output=jsonpath={.status.nodeInfo.bootID}")
+	return h.kubectl("get", "nodes", `--output=jsonpath={range .items[*]}{.metadata.name} {.status.nodeInfo.bootID}{"\n"}{end}`)
 }
 
 // comesBack waits until all pods of the management cluster run again that have stopped at some
@@ -174,14 +180,15 @@ k get events --all-namespaces --field-selector=type!=Normal --sort-by=.lastTimes
 for log in $(ls -tr /var/log/pods/*/*/*.log); do echo; echo "== $log"; tail -n 12 "$log" | cut -c1-500; done
 echo; cloud-init status --long; tail -n 40 /var/log/cloud-init-output.log
 echo; journalctl --boot --priority=warning --no-pager --lines=30; free -m; df -h /`
-	for _, m := range []struct{ name, key, login string }{
-		{"the temporary cluster", "secrets/keys/login.ssh", "ubuntu@" + h.site().Temporary().Machines[0].Address.String()},
-		{"the management cluster", "admin", "admin@192.0.2.41"},
-	} {
-		out, err := h.run("ssh", "-i", h.folder+"/"+m.key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
-			"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", m.login, "sudo bash -c "+program.Quote(script))
-		h.Logf("%s: %v\n%s", m.name, err, out)
+	look := func(m site.Machine, key, user string) {
+		out, err := h.run("ssh", "-i", h.folder+"/"+key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
+			"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", user+"@"+m.Address.String(), "sudo bash -c "+program.Quote(script))
+		h.Logf("%s: %v\n%s", m.Name, err, out)
 	}
-	out, err := h.run("bash", "-c", `for log in /srv/nautikon/temporary /srv/nautikon/machines/management-0; do echo; echo "$log:"; tail -c 9000 $log/console.log | tr -d '\0\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | cat -v; done; free -m; df -h /; uptime`)
+	look(h.site().Temporary().Machines[0], "secrets/keys/login.ssh", "ubuntu")
+	for _, m := range h.site().Clusters.Management.Machines {
+		look(m, "admin", "admin")
+	}
+	out, err := h.run("bash", "-c", `for log in /srv/nautikon/temporary /srv/nautikon/machines/management-*; do echo; echo "$log:"; tail -c 9000 $log/console.log | tr -d '\0\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | cat -v; done; free -m; df -h /; uptime`)
 	h.Logf("the consoles: %v\n%s", err, out)
 }
