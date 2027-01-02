@@ -172,6 +172,7 @@ func TestAProgramFromAnArchive(t *testing.T) {
 		}
 	})
 	tool.Name, tool.Program = "tool 1.0", "tool"
+	tool.URL = strings.Replace(tool.URL, "ubuntu.img", "tool.tar.gz", 1)
 	// A run that was killed can leave the archive, and half of the program.
 	base := filepath.Join(w.Site.Host.Images, "base")
 	if err := os.MkdirAll(base, 0o755); err != nil {
@@ -189,6 +190,9 @@ func TestAProgramFromAnArchive(t *testing.T) {
 	if data, err := os.ReadFile(h.File(tool)); err != nil || string(data) != "the tool" {
 		t.Errorf("got %q, %v", data, err)
 	}
+	if info, err := os.Stat(h.File(tool)); err != nil || info.Mode().Perm() != 0o555 {
+		t.Errorf("nobody can run it: %v, %v", info.Mode(), err)
+	}
 	if files := list(t, w.Site.Host.Images); len(files) != 1 {
 		t.Errorf("the folder has %q", files)
 	}
@@ -199,6 +203,28 @@ func TestAProgramFromAnArchive(t *testing.T) {
 	tool.Program = "other"
 	if _, err := w.build(download); err == nil || !strings.Contains(err.Error(), "there is no other in it") {
 		t.Errorf("got %v", err)
+	}
+	if files := list(t, w.Site.Host.Images); len(files) != 1 {
+		t.Errorf("the folder has %q", files)
+	}
+}
+
+// Some projects publish their program as it is.
+func TestAProgramWithoutAnArchive(t *testing.T) {
+	w := newWorld(t)
+	const text = "#!/bin/sh\necho it runs\n"
+	tool, _ := server(t, []byte(text), func(a http.ResponseWriter, _ *http.Request) {
+		if _, err := io.WriteString(a, text); err != nil {
+			t.Error(err)
+		}
+	})
+	tool.Name, tool.Program = "tool 1.0", "tool"
+	got, err := w.build(func(h *host.Host) []steps.Step { return []steps.Step{h.Download(tool)} })
+	w.want(got, err, "missing  tool 1.0: it is not there\n", "made     tool 1.0, in ")
+	h, _ := host.Examine(t.Context(), w.System(), w.Site)
+	var out strings.Builder
+	if err := run.Run(t.Context(), run.Cmd{Args: []string{h.File(tool)}, Stdout: &out}); err != nil || out.String() != "it runs\n" {
+		t.Errorf("got %q, %v", out.String(), err)
 	}
 	if files := list(t, w.Site.Host.Images); len(files) != 1 {
 		t.Errorf("the folder has %q", files)

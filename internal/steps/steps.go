@@ -23,6 +23,10 @@ type Step struct {
 	// Within is the time in which nothing may be missing any more after Make. 0 means
 	// a minute.
 	Within time.Duration
+
+	// Then returns steps that only this part tells, once it is there. They come before
+	// the next one. nil for none.
+	Then func(context.Context) ([]Step, error)
 }
 
 // Run goes through the steps and makes what is missing. Nothing remembers how far it
@@ -31,6 +35,16 @@ func Run(ctx context.Context, out io.Writer, steps []Step) error {
 	for _, s := range steps {
 		if err := s.run(ctx, out); err != nil {
 			return fmt.Errorf("%s: %w", s.Name, err)
+		}
+		if s.Then == nil {
+			continue
+		}
+		more, err := s.Then(ctx)
+		if err != nil {
+			return fmt.Errorf("%s: %w", s.Name, err)
+		}
+		if err := Run(ctx, out, more); err != nil {
+			return err
 		}
 	}
 	return nil

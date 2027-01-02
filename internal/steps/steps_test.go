@@ -120,3 +120,41 @@ func TestStopWhileWaiting(t *testing.T) {
 		}
 	})
 }
+
+// What a cluster gets is in the site's repository, which an earlier step can have filled.
+func TestStepsThatAreKnownLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repository, network, keeper := &part{}, &part{}, &part{there: true}
+		asked := 0
+		first := repository.step("the repository")
+		first.Then = func(context.Context) ([]steps.Step, error) {
+			asked++
+			if repository.makes == 0 {
+				t.Error("it is asked before the repository is there")
+			}
+			return []steps.Step{network.step("the network")}, nil
+		}
+		got, err := run(t, first, keeper.step("the keeper"))
+		const want = `missing  the repository: it is not there
+made     the repository, in 0s
+missing  the network: it is not there
+made     the network, in 0s
+ok       the keeper
+`
+		if err != nil || got != want || asked != 1 {
+			t.Errorf("got %s, %v, asked %d times", got, err, asked)
+		}
+
+		broken := steps.Step{Name: "the network", Missing: func(context.Context) (string, error) { return "", errors.New("nobody answers") }}
+		for want, then := range map[string]func(context.Context) ([]steps.Step, error){
+			"the repository: it has no clusters": func(context.Context) ([]steps.Step, error) { return nil, errors.New("it has no clusters") },
+			"the network: nobody answers":        func(context.Context) ([]steps.Step, error) { return []steps.Step{broken}, nil },
+		} {
+			first.Then = then
+			after := &part{}
+			if _, err := run(t, first, after.step("the keeper")); err == nil || err.Error() != want || after.looks != 0 {
+				t.Errorf("got %v, want %s, and looked %d times at the next one", err, want, after.looks)
+			}
+		}
+	})
+}

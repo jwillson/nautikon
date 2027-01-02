@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -71,6 +72,9 @@ func Run(ctx context.Context, c Cmd) error {
 
 	err := cmd.Run()
 	name := filepath.Base(c.Args[0])
+	if sum, program, ok := strings.Cut(name, "."); ok && len(sum) == 2*sha256.Size {
+		name = program // nautikon has downloaded it, and the checksum is in the name of the file
+	}
 	if err != nil && ctx.Err() != nil {
 		return fmt.Errorf("%s: %w", name, context.Cause(ctx))
 	}

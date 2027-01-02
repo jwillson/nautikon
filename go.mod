@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	filippo.io/age v1.4.0
+	github.com/fluxcd/pkg/envsubst v1.7.0
 	github.com/spf13/cobra v1.10.2
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/crypto v0.55.0

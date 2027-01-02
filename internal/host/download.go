@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jwillson/nautikon/internal/steps"
@@ -22,7 +23,7 @@ import (
 // Download is a file that everybody can get. nautikon knows it by its sum.
 type Download struct {
 	Name, URL, SHA256 string
-	Program           string // the file in it that nautikon wants, if it is an archive
+	Program           string // empty if it is none. If the URL is an archive's, the name of the file in it
 }
 
 // Ubuntu is the system of the machines for the services.
@@ -48,7 +49,23 @@ var Ntfy = Download{
 	Program: "ntfy",
 }
 
-// File is where the host keeps a download: a disk, or the program from an archive.
+// Kubectl is how nautikon talks to a cluster.
+var Kubectl = Download{
+	Name:    "kubectl 1.38.0",
+	URL:     "https://dl.k8s.io/release/v1.38.0/bin/linux/amd64/kubectl",
+	SHA256:  "1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd",
+	Program: "kubectl",
+}
+
+// Helm unpacks what a cluster needs before Flux can do it.
+var Helm = Download{
+	Name:    "Helm 4.3.3",
+	URL:     "https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz",
+	SHA256:  "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
+	Program: "helm",
+}
+
+// File is where the host keeps a download: a disk, or a program.
 func (h *Host) File(d Download) string {
 	return filepath.Join(h.site.Host.Images, "base", d.SHA256+"."+cmp.Or(d.Program, "qcow2"))
 }
@@ -69,11 +86,15 @@ func (h *Host) Download(d Download) steps.Step {
 			if err := folder(filepath.Dir(path)); err != nil {
 				return err
 			}
-			get := func() error { return h.download(ctx, d, path) }
+			mode := fs.FileMode(0o444)
 			if d.Program != "" {
+				mode = 0o555
+			}
+			get := func() error { return h.download(ctx, d, path, mode) }
+			if strings.HasSuffix(d.URL, ".tar.gz") {
 				get = func() error {
 					archive := path + ".tar.gz"
-					if err := h.download(ctx, d, archive); err != nil {
+					if err := h.download(ctx, d, archive, 0o444); err != nil {
 						return err
 					}
 					return errors.Join(unpack(archive, d.Program, path), os.Remove(archive))
@@ -88,7 +109,7 @@ func (h *Host) Download(d Download) steps.Step {
 }
 
 // download writes the file only if it is the right one, and all of it.
-func (h *Host) download(ctx context.Context, d Download, path string) error {
+func (h *Host) download(ctx context.Context, d Download, path string, mode fs.FileMode) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.URL, nil)
@@ -109,7 +130,7 @@ func (h *Host) download(ctx context.Context, d Download, path string) error {
 	if answer.StatusCode != http.StatusOK {
 		return errors.New(answer.Status)
 	}
-	return write(path, 0o444, func(file io.Writer) error {
+	return write(path, mode, func(file io.Writer) error {
 		sum := sha256.New()
 		block := make([]byte, 1<<20)
 		for {
@@ -133,7 +154,7 @@ func (h *Host) download(ctx context.Context, d Download, path string) error {
 	})
 }
 
-// unpack writes one file of an archive.
+// unpack writes the program from an archive.
 func unpack(archive, name, to string) error {
 	file, err := os.Open(archive)
 	if err != nil {
@@ -149,7 +170,7 @@ func unpack(archive, name, to string) error {
 			err = fmt.Errorf("there is no %s in it", name)
 		}
 		if err == nil && f.Typeflag == tar.TypeReg && path.Base(f.Name) == name {
-			err = write(to, 0o444, func(out io.Writer) error {
+			err = write(to, 0o555, func(out io.Writer) error {
 				_, err := io.Copy(out, files)
 				return err
 			})

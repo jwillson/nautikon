@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -189,6 +190,14 @@ func TestAnErrorNamesTheProgramButNotItsArguments(t *testing.T) {
 	err := run.Run(t.Context(), c)
 	if err == nil || strings.Contains(err.Error(), "hush") {
 		t.Errorf("error %v, want one without the arguments", err)
+	}
+	// What nautikon has downloaded has its checksum in its name, which helps nobody.
+	c.Args[0] = filepath.Join(t.TempDir(), strings.Repeat("0123456789abcdef", 4)+".tool")
+	if err := os.Symlink(os.Args[0], c.Args[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Run(t.Context(), c); err == nil || !strings.HasPrefix(err.Error(), "tool: exit status 3") {
+		t.Errorf("got %v", err)
 	}
 	err = run.Run(t.Context(), run.Cmd{Args: []string{"nautikon-no-such-program", "hush"}})
 	if err == nil || !strings.Contains(err.Error(), "nautikon-no-such-program") || strings.Contains(err.Error(), "hush") {
