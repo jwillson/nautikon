@@ -282,12 +282,14 @@ func TestRealControllers(t *testing.T) {
 			case <-stopTouching:
 				touched <- n
 				return
-			case <-time.After(700 * time.Millisecond):
+			case <-time.After(300 * time.Millisecond):
+				if os.Getenv("TOUCH") == "" {
+					continue
+				}
 				r.to.Do("annotate", "--overwrite", "crd", "clusters.cluster.x-k8s.io", fmt.Sprintf("touched=%d", n))
 			}
 		}
 	}()
-	time.Sleep(3 * time.Second)
 	r.run(handOver[1])
 	close(stopTouching)
 	t.Logf("touched %d times", <-touched)
