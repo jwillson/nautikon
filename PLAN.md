@@ -167,6 +167,22 @@ Started on 2027-01-01. These are Claude's choices, to look at with the result.
 After each part, the run is killed at a random point and started again. CI does this with real virtual machines
 (`test/host.sh` and `TestRealMachines`).
 
+How the keeper (3c) will work. Designed and tried out by hand on 2027-01-02, and not built yet:
+
+- **OpenBao 2.7.4 and ntfy 2.41.0 run as plain programs,** each pinned by its checksum. nautikon downloads them on the host,
+  as it does with Ubuntu's image. OpenBao 2.7 no longer has the storage `file`, so it uses `pebbledb`.
+- **Everything that the keeper knows comes from the folder of secrets:** the key that opens the platform's store, the
+  platform's token for it, the certificate, and the accounts of the alerts. So a lost keeper is made again without a backup.
+  Tried out: a store that was thrown away and made again still opens the platform's, also for OpenBao 2.5.5, which the release runs.
+- **There are no shares to keep.** They would protect nothing, because whoever has the folder can make the keeper again. The key
+  is only in the keeper's memory. After the keeper restarts, a person runs `nautikon apply` once, and until then the platform's
+  store doesn't open if it restarts too. An alert says so.
+- **People read the alerts** at `https://<site>-keeper.<zone>` with a password from the folder. The gateway lets them through to
+  that address and port.
+- **The watchdog is a part of nautikon** and runs on the gateway. It reports a cluster that is silent for 10 minutes, a keeper
+  that doesn't open stores, and a certificate that ends soon. If the site file names an address outside, it calls that every
+  minute while all is well. Only somebody outside can notice that the whole host is off.
+
 What the release asks of nautikon in parts that are still to come:
 
 - **The machines of the clusters** need labels and a taint, all under `nautikon/`: `storage-network=true` for a worker on the
