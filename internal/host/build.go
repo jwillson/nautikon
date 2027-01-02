@@ -9,14 +9,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/jwillson/nautikon/internal/libvirt"
 	"github.com/jwillson/nautikon/internal/run"
@@ -87,92 +85,6 @@ func (h *Host) Lock() (unlock func() error, err error) {
 	return folder.Close, nil
 }
 
-// Image is a disk with a system on it, which everybody can download. nautikon knows it
-// by its sum.
-type Image struct{ Name, URL, SHA256 string }
-
-// Ubuntu is the system of the machines for the services.
-var Ubuntu = Image{
-	Name:   "Ubuntu 26.04",
-	URL:    "https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img",
-	SHA256: "3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0",
-}
-
-// File is where the host keeps an image. All machines with this system read it.
-func (h *Host) File(i Image) string {
-	return filepath.Join(h.site.Host.Images, "base", i.SHA256+".qcow2")
-}
-
-// Download is the step that gets an image.
-func (h *Host) Download(i Image) steps.Step {
-	path := h.File(i)
-	return steps.Step{
-		Name: i.Name,
-		Missing: func(context.Context) (string, error) {
-			_, err := os.Stat(path)
-			if errors.Is(err, fs.ErrNotExist) {
-				return "it is not there", nil
-			}
-			return "", err
-		},
-		Make: func(ctx context.Context) error {
-			if err := folder(filepath.Dir(path)); err != nil {
-				return err
-			}
-			if err := h.download(ctx, i, path); err != nil {
-				return fmt.Errorf("%s: %w", i.URL, err)
-			}
-			return nil
-		},
-	}
-}
-
-// download writes the file only if it is the right one, and all of it.
-func (h *Host) download(ctx context.Context, i Image, path string) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, i.URL, nil)
-	if err != nil {
-		return err
-	}
-	request.Header.Set("User-Agent", "nautikon")
-	const patience = time.Minute
-	silence := time.AfterFunc(patience, func() { cancel(fmt.Errorf("nothing has come for %s", patience)) })
-	defer silence.Stop()
-	answer, err := h.system.Get(request)
-	if err != nil {
-		return cmp.Or(errors.Unwrap(err), err) // without the address, which comes before it
-	}
-	defer func() {
-		_ = answer.Body.Close() //nolint:errcheck // the sum says whether everything has come
-	}()
-	if answer.StatusCode != http.StatusOK {
-		return errors.New(answer.Status)
-	}
-	return write(path, 0o444, func(file io.Writer) error {
-		sum := sha256.New()
-		block := make([]byte, 1<<20)
-		for {
-			n, err := answer.Body.Read(block)
-			silence.Reset(patience)
-			sum.Write(block[:n])
-			if _, err := file.Write(block[:n]); err != nil {
-				return err
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return err
-			}
-		}
-		if fmt.Sprintf("%x", sum.Sum(nil)) != i.SHA256 {
-			return errors.New("it is another file than the one that nautikon knows")
-		}
-		return nil
-	})
-}
-
 // Keys are the keys with which nautikon and a machine know each other.
 type Keys struct {
 	Login   secrets.SSHKey // nautikon's own
@@ -180,7 +92,7 @@ type Keys struct {
 }
 
 // Machine is the step that makes a machine for some of the site's services.
-func (h *Host) Machine(m site.Machine, i Image, k Keys) steps.Step {
+func (h *Host) Machine(m site.Machine, i Download, k Keys) steps.Step {
 	var own libvirt.Machine
 	return steps.Step{
 		Name: "the machine " + m.Name,
@@ -231,7 +143,7 @@ func (h *Host) Machine(m site.Machine, i Image, k Keys) steps.Step {
 
 // define makes the disks of a machine, and then the machine. What is on its data disk
 // stays: the machine can be a new one for an old site.
-func (h *Host) define(ctx context.Context, m site.Machine, i Image, k Keys, uuid string) error {
+func (h *Host) define(ctx context.Context, m site.Machine, i Download, k Keys, uuid string) error {
 	system, data := h.disk(m.Name, "system"), h.disk(m.Name, "data")
 	start := filepath.Join(filepath.Dir(system), "seed.iso")
 	outside, inside := h.cards(m)

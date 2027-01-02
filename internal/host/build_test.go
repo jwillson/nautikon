@@ -1,8 +1,10 @@
 package host_test
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -98,7 +100,7 @@ func TestTheNetworkOfSomebodyElse(t *testing.T) {
 }
 
 // server offers one file, and counts how often somebody asks for it.
-func server(t *testing.T, content []byte, answer http.HandlerFunc) (image host.Image, asked *int) {
+func server(t *testing.T, content []byte, answer http.HandlerFunc) (image host.Download, asked *int) {
 	t.Helper()
 	asked = new(int)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +111,7 @@ func server(t *testing.T, content []byte, answer http.HandlerFunc) (image host.I
 		answer(w, r)
 	}))
 	t.Cleanup(s.Close)
-	return host.Image{Name: "Ubuntu", URL: s.URL + "/ubuntu.img", SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}, asked
+	return host.Download{Name: "Ubuntu", URL: s.URL + "/ubuntu.img", SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}, asked
 }
 
 func TestDownload(t *testing.T) {
@@ -137,6 +139,68 @@ func TestDownload(t *testing.T) {
 	}
 	if got, err = w.build(download); err != nil || got != "ok       Ubuntu\n" || *asked != 1 {
 		t.Errorf("the second time: got %s, %v, asked %d times", got, err, *asked)
+	}
+}
+
+// archive is what a project publishes: its program, and a few things around it.
+func archive(t *testing.T) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	zipped := gzip.NewWriter(&data)
+	files := tar.NewWriter(zipped)
+	for _, f := range [][2]string{{"tool_1.0/README.md", "about the tool"}, {"tool_1.0/etc/tool.conf", "x"}, {"tool_1.0/tool", "the tool"}, {"tool_1.0/LICENSE", "free"}} {
+		if err := files.WriteHeader(&tar.Header{Name: f[0], Mode: 0o755, Size: int64(len(f[1]))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(files, f[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(files.Close(), zipped.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+func TestAProgramFromAnArchive(t *testing.T) {
+	w := newWorld(t)
+	content := archive(t)
+	tool, asked := server(t, content, func(a http.ResponseWriter, _ *http.Request) {
+		if _, err := a.Write(content); err != nil {
+			t.Error(err)
+		}
+	})
+	tool.Name, tool.Program = "tool 1.0", "tool"
+	// A run that was killed can leave the archive, and half of the program.
+	base := filepath.Join(w.Site.Host.Images, "base")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".tool.tar.gz", ".tool.tar.gz.part", ".tool.part"} {
+		if err := os.WriteFile(filepath.Join(base, tool.SHA256+name), []byte("half"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	download := func(h *host.Host) []steps.Step { return []steps.Step{h.Download(tool)} }
+	got, err := w.build(download)
+	w.want(got, err, "missing  tool 1.0: it is not there\n", "made     tool 1.0, in ")
+	h, _ := host.Examine(t.Context(), w.System(), w.Site)
+	if data, err := os.ReadFile(h.File(tool)); err != nil || string(data) != "the tool" {
+		t.Errorf("got %q, %v", data, err)
+	}
+	if files := list(t, w.Site.Host.Images); len(files) != 1 {
+		t.Errorf("the folder has %q", files)
+	}
+	if got, err = w.build(download); err != nil || got != "ok       tool 1.0\n" || *asked != 1 {
+		t.Errorf("the second time: got %s, %v, asked %d times", got, err, *asked)
+	}
+
+	tool.Program = "other"
+	if _, err := w.build(download); err == nil || !strings.Contains(err.Error(), "there is no other in it") {
+		t.Errorf("got %v", err)
+	}
+	if files := list(t, w.Site.Host.Images); len(files) != 1 {
+		t.Errorf("the folder has %q", files)
 	}
 }
 
@@ -242,7 +306,7 @@ func stall(t *testing.T, h *host.Host, client *http.Client, answer string, piece
 			}
 		})
 		begin := time.Now()
-		err := h.Download(host.Image{Name: "Ubuntu", URL: "http://example.org/ubuntu.img"}).Make(t.Context())
+		err := h.Download(host.Download{Name: "Ubuntu", URL: "http://example.org/ubuntu.img"}).Make(t.Context())
 		if err == nil || !strings.Contains(err.Error(), "nothing has come for 1m0s") || time.Since(begin) != time.Duration(pieces)*50*time.Second+time.Minute {
 			t.Errorf("got %v after %v", err, time.Since(begin))
 		}
@@ -267,9 +331,9 @@ func list(t *testing.T, dir string) []string {
 }
 
 // image is a small disk in place of Ubuntu's, which is there already.
-func (w *world) image() host.Image {
+func (w *world) image() host.Download {
 	w.t.Helper()
-	i := host.Image{Name: "Ubuntu", SHA256: strings.Repeat("ab", 32)}
+	i := host.Download{Name: "Ubuntu", SHA256: strings.Repeat("ab", 32)}
 	h, _ := host.Examine(w.t.Context(), w.System(), w.Site)
 	path := h.File(i)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -296,7 +360,7 @@ var keys = host.Keys{
 	Machine: secrets.SSHKey{Private: "the private key", Public: "ssh-ed25519 MACHINE"},
 }
 
-func (w *world) gateway(i host.Image) (string, error) {
+func (w *world) gateway(i host.Download) (string, error) {
 	return w.build(func(h *host.Host) []steps.Step {
 		return []steps.Step{h.Network(), h.Machine(w.Site.ServiceMachines()[0], i, keys)}
 	})
@@ -539,7 +603,7 @@ type end struct{}
 
 // until does what gateway does, but the run is killed before its n-th command. It says
 // whether the run got that far.
-func (w *world) until(n int, i host.Image) (killed bool) {
+func (w *world) until(n int, i host.Download) (killed bool) {
 	w.t.Helper()
 	h, _ := host.Examine(w.t.Context(), w.System(), w.Site)
 	w.Before = func() {
