@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
+	"time"
 
 	"github.com/jwillson/nautikon/internal/run"
 )
@@ -51,10 +53,39 @@ func (a API) Apply(ctx context.Context, owner string, objects io.Reader) error {
 	return a.Do(ctx, objects, nil, "apply", "--server-side", "--force-conflicts", "--field-manager="+owner, "--filename=-")
 }
 
-// Do runs kubectl without the settings of whoever runs nautikon.
+// Do runs kubectl without the settings of whoever runs nautikon. If a controller that has to
+// agree doesn't answer, it can just be starting again. So that gets two minutes.
 func (a API) Do(ctx context.Context, in io.Reader, out io.Writer, args ...string) error {
-	return a.Run(ctx, run.Cmd{
+	c := run.Cmd{
 		Args: append([]string{a.Kubectl, "--kubeconfig=" + a.Kubeconfig}, args...),
-		Env:  []string{"KUBECACHEDIR=" + a.Folder, "KUBERC=off"}, Stdin: in, Stdout: out,
-	})
+		Env:  []string{"KUBECACHEDIR=" + a.Folder, "KUBERC=off"}, Stdout: out,
+	}
+	var text []byte
+	if in != nil {
+		var err error
+		if text, err = io.ReadAll(in); err != nil {
+			return err
+		}
+	}
+	for begin := time.Now(); ; {
+		if in != nil {
+			c.Stdin = bytes.NewReader(text)
+		}
+		err := a.Run(ctx, c)
+		if !Unanswered(err) || time.Since(begin) > 2*time.Minute {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// Unanswered says whether a change has failed because a controller that has to agree to it
+// didn't answer.
+func Unanswered(err error) bool {
+	exit, ok := errors.AsType[*run.ExitError](err)
+	return ok && strings.Contains(exit.Message, "failed calling webhook")
 }

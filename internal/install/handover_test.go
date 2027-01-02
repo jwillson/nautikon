@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/jwillson/nautikon/internal/cluster/clustertest"
 	"github.com/jwillson/nautikon/internal/install"
@@ -268,6 +271,36 @@ func TestAnInterruptedHandOver(t *testing.T) {
 	if got := p.to.List("tinkerbell.org/v1alpha1", "Workflow", c.Namespace()); got != nil {
 		t.Errorf("a machine gets installed again: %v", got)
 	}
+}
+
+// What a person reads then is what the cluster says, and not the name of the first object that
+// waits for its copy.
+func TestNobodyAgreesToTheCopy(t *testing.T) {
+	t.Parallel()
+	const says = `kubectl: exit status 1
+Error from server (InternalError): Internal error occurred: failed calling webhook "default.machine.cluster.x-k8s.io": no route to host`
+	knows := func(items string) func(run.Cmd) error {
+		return func(c run.Cmd) error { _, err := io.WriteString(c.Stdout, `{"items": [`+items+`]}`); return err }
+	}
+	here := knows(`{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "management-ca", "namespace": "cluster-management", "uid": "1"}}`)
+	c := example(t)
+	synctest.Test(t, func(t *testing.T) {
+		begin := time.Now()
+		from := kube.API{Run: func(_ context.Context, cmd run.Cmd) error { return here(cmd) }}
+		to := kube.API{Run: func(_ context.Context, cmd run.Cmd) error {
+			if slices.Contains(cmd.Args, "get") {
+				return knows("")(cmd)
+			}
+			return &run.ExitError{Code: 1, Message: says}
+		}}
+		err := c.HandOver(from, to)[1].Make(t.Context())
+		if err == nil || err.Error() != says {
+			t.Errorf("got %v", err)
+		}
+		if took := time.Since(begin); took < time.Minute || took > 3*time.Minute {
+			t.Errorf("it took %s", took)
+		}
+	})
 }
 
 func TestAHandOverThatFails(t *testing.T) {

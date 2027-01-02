@@ -132,7 +132,7 @@ func (c Cluster) copy(from, to kube.API) steps.Step {
 					fewest, tries = len(missing), 0
 				}
 				err = bring(ctx, to, missing, there)
-				if _, ok := errors.AsType[*run.ExitError](err); err != nil && !ok {
+				if _, ok := errors.AsType[*run.ExitError](err); err != nil && !ok || kube.Unanswered(err) {
 					return err
 				}
 				// A controller can change an object at the same moment. Then it takes another try.
