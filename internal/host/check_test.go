@@ -122,7 +122,7 @@ func TestExamineNamesWhatHelps(t *testing.T) {
 		"nothing, with a router of the site's own": {
 			func(w *world) {
 				w.Edit("  gateway: 192.0.2.1  # router, dhcp, dns, time, git, images and watchdog, which notices when alerts stop\n",
-					"  existing: {router: 192.0.2.3, dhcp: 192.0.2.3, dns: 192.0.2.3, time: 192.0.2.3, git: 'ssh://git@git.example.org/a.git', images: 'http://images.example.org'}\n")
+					"  existing: {router: 192.0.2.3, dhcp: 192.0.2.3, dns: 192.0.2.3, time: 192.0.2.3, git: 'https://git.example.org/a.git', images: 'http://images.example.org'}\n")
 				w.File("proc/net/route", "")
 			}, nil,
 		},
@@ -141,6 +141,10 @@ func TestExamineNamesWhatHelps(t *testing.T) {
 		"systemd":             {func(w *world) { delete(w.Files, "run/systemd/system/init.scope") }, []string{"systemd doesn't run here"}},
 		"virsh":               {func(w *world) { w.Program = "virsh" }, []string{"virsh: not found", apt, " libvirt-clients "}},
 		"qemu-img":            {func(w *world) { w.Program = "qemu-img" }, []string{"qemu-img: not found", apt, " qemu-utils "}},
+		"git":                 {func(w *world) { w.Program = "git" }, []string{"git: not found", apt, " git "}},
+		"ssh":                 {func(w *world) { w.Program = "ssh" }, []string{"ssh: not found", apt, " openssh-client"}},
+		"ssh on Rocky":        {func(w *world) { w.Program = "ssh"; w.File("etc/os-release", rocky) }, []string{"ssh: not found", dnf, " openssh-clients"}},
+		"ssh on CachyOS":      {func(w *world) { w.Program = "ssh"; w.File("etc/os-release", cachyOS) }, []string{"ssh: not found", pacman, " openssh"}},
 		"qemu-img on Rocky":   {func(w *world) { w.Program = "qemu-img"; w.File("etc/os-release", rocky) }, []string{"qemu-img: not found", dnf, " qemu-img "}},
 		"qemu-img on CachyOS": {func(w *world) { w.Program = "qemu-img"; w.File("etc/os-release", cachyOS) }, []string{"qemu-img: not found", pacman, " qemu-base "}},
 		"qemu-img on another": {func(w *world) { w.Program = "qemu-img"; w.File("etc/os-release", nixOS) }, []string{"qemu-img: not found", "libvirt", "QEMU", "OVMF"}},

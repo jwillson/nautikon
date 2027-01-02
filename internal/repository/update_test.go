@@ -11,12 +11,15 @@ import (
 	"github.com/jwillson/nautikon/internal/run"
 )
 
-func git(t *testing.T, dir string, args ...string) {
+// git runs it in a folder, and returns what it prints.
+func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	var out strings.Builder
 	all := []string{"git", "-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"}
-	if err := run.Run(t.Context(), run.Cmd{Args: append(all, args...)}); err != nil {
+	if err := run.Run(t.Context(), run.Cmd{Args: append(all, args...), Stdout: &out}); err != nil {
 		t.Fatal(err)
 	}
+	return strings.TrimSpace(out.String())
 }
 
 func put(t *testing.T, dir, name, text string) {

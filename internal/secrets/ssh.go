@@ -26,6 +26,7 @@ func sshFile(name string) string { return "keys/" + name + ".ssh" }
 // SSHKey is a key for ssh.
 type SSHKey struct {
 	ssh.Signer
+	File    string // where it is
 	Private string // as ssh reads it from a file
 	Public  string // the same, without a comment at its end
 }
@@ -37,12 +38,13 @@ func SSH(dir, site, name string) (SSHKey, error) {
 	if err != nil {
 		return SSHKey{}, err
 	}
+	file := filepath.Join(dir, filepath.FromSlash(sshFile(name)))
 	signer, err := ssh.ParsePrivateKey(data)
 	if err != nil {
 		// Without the error: it could show the key.
-		return SSHKey{}, fmt.Errorf("%s doesn't hold an ssh key without a password", filepath.Join(dir, filepath.FromSlash(sshFile(name))))
+		return SSHKey{}, fmt.Errorf("%s doesn't hold an ssh key without a password", file)
 	}
-	return SSHKey{signer, string(data), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))}, nil
+	return SSHKey{signer, file, string(data), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))}, nil
 }
 
 func newSSHKey(comment string) ([]byte, error) {

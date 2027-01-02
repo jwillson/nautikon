@@ -27,6 +27,7 @@ type Site struct {
 	*site.Site
 	Host    *host.Host
 	Secrets string      // the folder that nautikon secrets made
+	Release string      // a folder, which only a site without a repository needs
 	Program string      // the path of nautikon itself, for the machines
 	Dial    remote.Dial // nil means over the network
 }
@@ -45,6 +46,11 @@ func (s Site) Steps() ([]steps.Step, error) {
 	if len(on) > 0 {
 		all = append(all, s.way(on[0].Name, on[0].Run))
 	}
+	repository, err := s.repository()
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, repository)
 	for _, m := range s.Clusters.Management.Machines {
 		all = append(all, s.Host.Node(m))
 	}

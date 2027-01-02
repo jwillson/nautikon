@@ -13,7 +13,7 @@ import (
 )
 
 func (a App) applyCommand() *cobra.Command {
-	var path, from string
+	var path, from, release string
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Build the site, or whatever is missing of it",
@@ -42,7 +42,7 @@ func (a App) applyCommand() *cobra.Command {
 				return err
 			}
 			defer func() { err = errors.Join(err, unlock()) }()
-			all, err := (apply.Site{Site: s, Host: h, Secrets: from, Program: a.Program, Dial: a.Host.Dial}).Steps()
+			all, err := (apply.Site{Site: s, Host: h, Secrets: from, Release: release, Program: a.Program, Dial: a.Host.Dial}).Steps()
 			if err != nil {
 				return err
 			}
@@ -51,6 +51,7 @@ func (a App) applyCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&path, "site", "site.yaml", "the site file")
 	cmd.Flags().StringVar(&from, "secrets", "", "the folder that nautikon secrets made")
+	cmd.Flags().StringVar(&release, "release", "", "the folder of the release, only while the site's git repository is empty")
 	if err := cmd.MarkFlagRequired("secrets"); err != nil {
 		panic(err) // a flag that is not defined above
 	}

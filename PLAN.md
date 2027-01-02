@@ -210,6 +210,23 @@ How the power control (3d) works:
   other protocols too, which check nothing. If there is no such release by then, a network filter of libvirt can refuse
   whoever claims the host's address.
 
+How the temporary cluster (3e) works:
+
+- **The site's git repository comes first** (done). If it is empty, `nautikon apply --release <folder>` fills it with one
+  commit. After that it belongs to the people of the site, and nautikon only reads it. It can also be on a git server of the
+  site's own, whose host key is then in the site file, because nautikon and Flux trust nobody at first sight.
+- **Every node starts from an image that ktistes has built.** `image` in the site file names it, with its other files beside it.
+  Without `image`, nautikon calls ktistes. The gateway gives it to the machines that are installed.
+- **koptes makes the cluster** in the folder `temporary` in `host.images`: one machine, which is there for about an hour. It has
+  the management cluster's ranges for pods and services, because these never leave a cluster.
+- **Nobody has to choose its addresses.** It needs four, and takes the highest in the machines' network that nothing in the site
+  file has. `nautikon check` names them.
+- **It runs only what installs machines.** nautikon takes that from the release's own management cluster: Cluster API,
+  Tinkerbell, and all that these need. Only three addresses differ. Nothing of it gets into the site's repository.
+- **A cluster gets its network before Flux,** because Flux needs one. nautikon installs Cilium with the version and the settings
+  from the repository, so that Flux takes it over without a change. It does so in a way that a second run can repeat after the
+  first was killed. For that it downloads `kubectl` and `helm`, each pinned by its checksum.
+
 What the release asks of nautikon in parts that are still to come:
 
 - **The machines of the clusters** need labels and a taint, all under `nautikon/`: `storage-network=true` for a worker on the

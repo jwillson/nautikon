@@ -87,6 +87,9 @@ func (h *Host) look(ctx context.Context) (err error) {
 	return nil
 }
 
+// Run starts a program on the host.
+func (h *Host) Run(ctx context.Context, c run.Cmd) error { return h.system.Run(ctx, c) }
+
 // wanted returns every machine that the site needs.
 func (h *Host) wanted() []site.Machine {
 	all := h.site.ServiceMachines()

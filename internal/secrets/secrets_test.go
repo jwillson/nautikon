@@ -408,7 +408,7 @@ func TestReadGivesOnlyWhatGoesIntoTheRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"site/management/bmc-ca.crt", "site/platform/unsealer-ca.crt", "site/platform/unsealer-token.sops.yaml", "site/storage/consumers.sops.yaml", "site/storage/rustfs-root.sops.yaml", "site/storage/san-ca.crt", "site/storage/san-ca.sops.yaml"}
+	want := []string{"site/management/bmc-ca.crt", "site/platform/site-cosign.pub", "site/platform/unsealer-ca.crt", "site/platform/unsealer-token.sops.yaml", "site/storage/consumers.sops.yaml", "site/storage/rustfs-root.sops.yaml", "site/storage/san-ca.crt", "site/storage/san-ca.sops.yaml"}
 	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
 		t.Errorf("got %v", names)
 	}

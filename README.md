@@ -24,13 +24,16 @@ there and not in use.
 ## Building a site
 
 ```sh
-./nautikon secrets --to secrets      # makes the site's keys. Keep a copy of this folder
-./nautikon apply --secrets secrets   # builds the site, or whatever is missing of it
+./nautikon secrets --to secrets   # makes the site's keys. Keep a copy of this folder
+./nautikon apply --secrets secrets --release <folder>   # builds the site, or whatever is missing of it
 ```
 
 `apply` looks at each part first, and makes only what is missing or not as the site file says. So it can be stopped at any
 time and started again, and it also brings a changed site file to a site that runs. It starts nothing while the host lacks
 something, and never touches a virtual machine or network that it didn't make.
+
+Only the first `apply` needs `--release`, to fill [the site's git repository](#a-sites-git-repository). There is no release
+yet.
 
 So far it builds the machines' network, and two machines with Ubuntu. What the site has already, by `services.existing`, it
 leaves out. `<site>-gateway` does this:
@@ -89,18 +92,24 @@ release and adds `site/`, which holds all the site's values as variables such as
 It also writes `clusters/<cluster>/seed/gitrepository.yaml`, which tells Flux where the repository is, and
 `own/platform/`, an empty place for what the site adds by itself. `render` refuses a release that needs a value the site
 file doesn't give, and never writes into a folder that exists.
-There is no release yet.
+
+`nautikon apply` does the same when it finds the site's repository empty, and puts the result into it as the first commit.
+From then on the repository belongs to you, and `apply` only reads it. If the gateway serves it, this gets you a copy, with
+the key of `admin` in the site file: `git clone ssh://git@<gateway>/srv/git/gitops.git`. A git server of your own has to
+know a few keys first, and `apply` shows them. nautikon can't write to one with an `https://` address, so there you push
+what `render` has made.
 
 `nautikon secrets --site site.yaml --to <folder>` makes the secrets that such a repository needs, and
 `render --secrets <folder>` puts them in. It needs the program [sops](https://github.com/getsops/sops), 3.13 or later.
 The folder holds:
 
-- `keys/`: a key for each cluster that reads secrets, ssh keys, and all that the keeper knows. **Only these must stay secret.**
+- `keys/`: a key for each cluster that reads secrets, ssh keys, the key that signs the site's images, and all that the keeper
+  knows. **Only these must stay secret.**
   Keep a copy of the folder in a safe place: without the keys, nobody can read the site's secrets again.
 - `site/`: the files for the repository. The secret ones are encrypted, each for the one cluster that needs it.
 
-Run it again after an update: it makes only what is missing, and never changes what is there. Some files can't be made
-before the site has its service machines. `render` lists the ones that are still missing.
+Run it again after an update: it makes only what is missing, and never changes what is there. `render` lists the files that
+the release reads and nobody has made.
 
 `nautikon update` brings a repository that is in use to a new release or a changed site file. It compares three things:
 what the old release gave, what the repository has now, and what the new release gives. If a file that has to change was

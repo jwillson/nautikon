@@ -43,7 +43,7 @@ func TestDoctorListsWhatIsThereAndWhatIsNot(t *testing.T) {
 	}
 	for _, part := range []string{
 		"ok       KVM, which runs the machines\n",
-		"missing  the programs virsh and qemu-img\n           virsh, qemu-img: not found.",
+		"missing  the programs virsh, qemu-img, git and ssh\n           virsh, qemu-img, git, ssh: not found.",
 		"better   KVM without a fault that costs the machines time\n           the kernel of this host, 7.0.0, has a fault",
 		"\n             echo 0 | sudo tee /sys/",
 	} {

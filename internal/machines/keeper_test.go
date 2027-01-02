@@ -383,7 +383,7 @@ rm /run/nautikon/unseal/key`)
 // Then the keeper has the watchdog too.
 func TestASiteWithoutAGateway(t *testing.T) {
 	w, k, _ := startKeeper(t, "  gateway: 192.0.2.1  # router, dhcp, dns, time, git, images and watchdog, which notices when alerts stop\n",
-		"  existing: {router: 192.0.2.1, dhcp: 192.0.2.3, dns: 192.0.2.4, time: 192.0.2.5, git: 'ssh://git@git.example.org/a', images: 'http://images.example.org'}\n")
+		"  existing: {router: 192.0.2.1, dhcp: 192.0.2.3, dns: 192.0.2.4, time: 192.0.2.5, git: 'https://git.example.org/a', images: 'http://images.example.org'}\n")
 	w.want("made", w.setUp(k), "access", "firewall", "time", "unseal", "alerts", "watchdog")
 	w.want("made again", w.setUp(k))
 	w.want("the host", w.open(remotetest.Host, "192.0.2.2"), "22", "443", "2586", "9095")

@@ -493,9 +493,10 @@ func TestThePlaceForWhatTheSiteAdds(t *testing.T) {
 }
 
 func TestWhereFluxFindsTheRepository(t *testing.T) {
-	for _, test := range []struct{ name, services, want string }{
-		{"on the gateway", "", "ssh://git@192.0.2.1/srv/git/gitops.git"},
-		{"on the site's own server", "  existing: {git: 'ssh://git@git.example.org/platform.git'}\n", "ssh://git@git.example.org/platform.git"},
+	for _, test := range []struct{ name, services, want, key string }{
+		{"on the gateway", "", "ssh://git@192.0.2.1/srv/git/gitops.git", "  secretRef: {name: git-auth}\n"},
+		{"on the site's own server", "  existing: {git: 'ssh://git@git.example.org/platform.git'}\n  git_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICeOTAUHd09ihGvavRve0oOCLmaOjApzeP89v7etgMOJ\n", "ssh://git@git.example.org/platform.git", "  secretRef: {name: git-auth}\n"},
+		{"where everybody can read it", "  existing: {git: 'https://git.example.org/platform.git'}\n", "https://git.example.org/platform.git", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := example(t, "services:\n  gateway", "services:\n"+test.services+"  gateway")
@@ -512,8 +513,7 @@ spec:
   timeout: 60s
   url: `+test.want+`
   ref: {branch: main}
-  secretRef: {name: git-auth}
-`)
+`+test.key)
 			}
 		})
 	}

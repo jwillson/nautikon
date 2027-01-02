@@ -1,12 +1,17 @@
 package machines_test
 
 import (
+	"bytes"
 	"maps"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/jwillson/nautikon/internal/machines"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
@@ -178,6 +183,7 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 		w.fails(remotetest.Outside, "chronyd -Q -t 3 'server 203.0.113.37 iburst'", "Timeout reached")
 	})
 
+	dir := t.TempDir() // the machine has it too, unlike one of the next test's own
 	t.Run("git", func(t *testing.T) {
 		t.Parallel()
 		w := world{t, w.Machine}
@@ -186,7 +192,36 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 				"export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x\n" + script
 		}
 		url := s.URL("git")
-		w.in(remotetest.Behind, as("writer", "git clone --quiet "+url+" /tmp/w && cd /tmp/w && git commit --quiet --allow-empty -m one && git push --quiet origin main"))
+		// nautikon fills it from the site's host.
+		if err := os.WriteFile(filepath.Join(dir, "site"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		own := repository.Remote{URL: url, Key: "/keys/writer", HostKey: string(bytes.TrimSpace(ssh.MarshalAuthorizedKey(w.HostKey))), Run: w.OnHost}
+		if empty, err := own.Empty(t.Context()); err != nil || !empty {
+			t.Errorf("whether it is empty: %t, %v", empty, err)
+		}
+		if err := own.Fill(t.Context(), dir, "one", "nautikon@k8s.example.org"); err != nil {
+			t.Error(err)
+		}
+		if empty, err := own.Empty(t.Context()); err != nil || empty {
+			t.Errorf("whether it is still empty: %t, %v", empty, err)
+		}
+		if err := own.Copy(t.Context(), filepath.Join(dir, "copy")); err != nil {
+			t.Error(err)
+		}
+		// Somebody else could answer at its address, or the key could be another one.
+		other := own
+		other.HostKey = strings.Split(w.in(remotetest.Itself, "cat /keys/stranger.pub"), " stranger")[0]
+		if _, err := other.Empty(t.Context()); err == nil || !strings.Contains(err.Error(), "Host key verification failed") {
+			t.Errorf("with another host key: %v", err)
+		}
+		other = own
+		other.Key = "/keys/stranger"
+		if _, err := other.Empty(t.Context()); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+			t.Errorf("with a stranger's key: %v", err)
+		}
+
+		w.in(remotetest.Behind, as("writer", "git clone --quiet "+url+" /tmp/w"))
 		if got := w.in(remotetest.Behind, as("reader", "git clone --quiet "+url+" /tmp/r && git -C /tmp/r log --format=%s origin/main")); got != "one" {
 			t.Errorf("a reader gets %q", got)
 		}
@@ -329,7 +364,7 @@ func TestASiteWithARouterAndDNS(t *testing.T) {
 	}
 	t.Parallel()
 	w := world{t, remotetest.Gateway(t)}
-	s := example(t, "  # What the site has already", "  existing: {router: 192.0.2.3, dns: 192.0.2.4, time: 192.0.2.5, git: 'ssh://git@git.example.org/a'}\n  # What the site has already")
+	s := example(t, "  # What the site has already", "  existing: {router: 192.0.2.3, dns: 192.0.2.4, time: 192.0.2.5, git: 'https://git.example.org/a'}\n  # What the site has already")
 	g := machines.Gateway{Site: s, DNS: []netip.Addr{netip.MustParseAddr("203.0.113.1")}, Program: remotetest.Program(t)}
 	w.want("made", w.setUp(g), "access", "firewall", "dhcp and dns", "time", "images", "watchdog")
 
@@ -351,7 +386,7 @@ func TestASiteWithARouterAndDNS(t *testing.T) {
 
 func TestAllowed(t *testing.T) {
 	s := example(t, "gateway: 203.0.113.37}", "gateway: 203.0.113.37, allow: [203.0.113.0/28]}",
-		"  # What the site has already", "  existing: {router: 192.0.2.2, dns: 203.0.113.53, time: 203.0.113.53, git: 'ssh://git@198.51.100.5:2222/a', images: 'http://images.example.org'}\n  # What the site has already")
+		"  # What the site has already", "  existing: {router: 192.0.2.2, dns: 203.0.113.53, time: 203.0.113.53, git: 'https://198.51.100.5:2222/a', images: 'http://images.example.org'}\n  # What the site has already")
 	// Nobody knows the address of a name, and what is among the machines needs no way out.
 	if got, want := strings.Join(machines.Gateway{Site: s}.Allowed(), " "), "198.51.100.5 203.0.113.0/28 203.0.113.53"; got != want {
 		t.Errorf("got %s, want %s", got, want)

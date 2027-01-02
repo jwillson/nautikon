@@ -106,17 +106,16 @@ func users(s *site.Site) (string, error) {
 // gitRepository tells Flux where the site's repository is. It can't be a
 // variable, because Flux reads it before it has any.
 func gitRepository(s *site.Site) object {
+	url := s.URL("git")
+	spec := object{"interval": "5m", "timeout": "60s", "url": url, "ref": object{"branch": "main"}}
+	if strings.HasPrefix(url, "ssh:") { // everybody can read the others
+		spec["secretRef"] = object{"name": "git-auth"}
+	}
 	return object{
 		"apiVersion": "source.toolkit.fluxcd.io/v1",
 		"kind":       "GitRepository",
 		"metadata":   object{"name": "gitops", "namespace": "flux-system"},
-		"spec": object{
-			"interval":  "5m",
-			"timeout":   "60s",
-			"url":       s.URL("git"),
-			"ref":       object{"branch": "main"},
-			"secretRef": object{"name": "git-auth"},
-		},
+		"spec":       spec,
 	}
 }
 

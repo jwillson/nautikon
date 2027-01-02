@@ -43,10 +43,10 @@ var encrypted = map[string][]string{
 
 // public are the files that everybody may read, and what they have to be.
 var public = map[string]string{
-	caPublic:                        "CERTIFICATE",
-	platformCA:                      "CERTIFICATE",
-	managementCA:                    "CERTIFICATE",
-	"site/platform/site-cosign.pub": "PUBLIC KEY",
+	caPublic:     "CERTIFICATE",
+	platformCA:   "CERTIFICATE",
+	managementCA: "CERTIFICATE",
+	verifyingBy:  "PUBLIC KEY",
 }
 
 // Make writes the secrets that the folder doesn't have yet, and returns their
@@ -63,7 +63,7 @@ func Make(ctx context.Context, dir string, s *site.Site) ([]string, error) {
 		}
 	}
 	// Everything is made before the first file is written.
-	for _, part := range []func(context.Context) error{m.clusters, m.ssh, m.storage, m.keeper, m.power} {
+	for _, part := range []func(context.Context) error{m.clusters, m.ssh, m.storage, m.keeper, m.power, m.images} {
 		if err := part(ctx); err != nil {
 			return nil, err
 		}

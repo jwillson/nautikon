@@ -159,6 +159,7 @@ func TestSecretsSaysWhatItMade(t *testing.T) {
 	want := "Made in " + to + `:
   keys/alerts.yaml
   keys/gateway.ssh
+  keys/images.pem
   keys/keeper-ca.pem
   keys/keeper.ssh
   keys/login.ssh
@@ -171,6 +172,7 @@ func TestSecretsSaysWhatItMade(t *testing.T) {
   keys/storage.ssh
   keys/unsealer.yaml
   site/management/bmc-ca.crt
+  site/platform/site-cosign.pub
   site/platform/unsealer-ca.crt
   site/platform/unsealer-token.sops.yaml
   site/storage/consumers.sops.yaml

@@ -25,12 +25,27 @@ import (
 )
 
 // applyTo runs nautikon apply for the site of a host.
-func applyTo(t *testing.T, w *hosttest.World, app App, secrets string) (stdout, stderr string, code int) {
+func applyTo(t *testing.T, w *hosttest.World, app App, secrets string, more ...string) (stdout, stderr string, code int) {
 	t.Helper()
 	var out, errs bytes.Buffer
 	app.Stdout, app.Stderr = &out, &errs
-	code = app.Run(t.Context(), []string{"apply", "--site", w.Path, "--secrets", secrets})
+	code = app.Run(t.Context(), append([]string{"apply", "--site", w.Path, "--secrets", secrets}, more...))
 	return out.String(), errs.String(), code
+}
+
+// smallRelease returns the folder of a release with the least that it takes.
+func smallRelease(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform/a"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "platform", "a", "a.yaml"), []byte("zone: ${SITE_ZONE}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func TestApplyOnAHostThatLacksSomething(t *testing.T) {
@@ -40,7 +55,7 @@ func TestApplyOnAHostThatLacksSomething(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr, "nautikon doctor") {
 		t.Errorf("code %d, %s", code, stderr)
 	}
-	if !strings.HasPrefix(stdout, "missing  the programs virsh and qemu-img\n           qemu-img: not found.") || strings.Contains(stdout, "ok  ") {
+	if !strings.HasPrefix(stdout, "missing  the programs virsh, qemu-img, git and ssh\n           qemu-img: not found.") || strings.Contains(stdout, "ok  ") {
 		t.Errorf("got %s", stdout)
 	}
 	if nets := strings.TrimSpace(w.Virsh.Ask(t, "net-list", "--all", "--name")); nets != "" {
@@ -118,8 +133,19 @@ func TestApply(t *testing.T) {
 		}
 	}
 
+	// git calls the gateway itself, and not through nautikon.
+	starts := system.Run
+	system.Run = func(ctx context.Context, c program.Cmd) error {
+		if c.Args[0] == "git" {
+			for i, arg := range c.Args {
+				c.Args[i] = strings.Replace(arg, "ssh://git@192.0.2.1/", "ssh://git@"+gateway.Address.String()+"/", 1)
+			}
+		}
+		return starts(ctx, c)
+	}
+
 	app := App{Host: system, Program: remotetest.Program(t)}
-	stdout, stderr, code := applyTo(t, w, app, folder)
+	stdout, stderr, code := applyTo(t, w, app, folder, "--release", smallRelease(t))
 	if code != 0 {
 		t.Fatalf("%s\n%s", stdout, stderr)
 	}
@@ -162,6 +188,8 @@ made     alerts on example-keeper
 missing  the power control: FOLDER/power/nautikon is not there, or not as it has to be
 made     the power control
 ok       the way to the power control
+missing  the site's git repository: it is empty
+made     the site's git repository
 missing  the machine management-0: it is not there
 made     the machine management-0
 missing  the machine management-1: it is not there
@@ -188,6 +216,9 @@ made     the machine management-2
 	if got := read("/etc/nautikon/keys/git"); got != git {
 		t.Errorf("git knows the keys\n%s\nwant\n%s", got, git)
 	}
+	if out, err := gateway.In(t.Context(), remotetest.Itself, "git -C /srv/git/gitops.git -c safe.directory='*' show main:platform/a/a.yaml main:site/management/bmc-ca.crt"); err != nil || !strings.HasPrefix(out, "zone: ${SITE_ZONE}\n-----BEGIN CERTIFICATE-----\n") {
+		t.Errorf("the repository has %s, %v", out, err)
+	}
 	// The gateway's watchdog can tell people something on the keeper, and knows it from others.
 	accounts, err := secrets.ForAlerts(folder, w.Site)
 	if err != nil {
@@ -212,7 +243,7 @@ made     the machine management-2
 	}
 
 	stdout, stderr, code = applyTo(t, w, app, folder)
-	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 25 {
+	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 26 {
 		t.Errorf("the second time: %s\n%s", stdout, stderr)
 	}
 

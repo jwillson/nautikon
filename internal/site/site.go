@@ -53,6 +53,9 @@ type Site struct {
 		Gateway  Address            `yaml:"gateway"` // the zero value if the site has all its services
 		Keeper   Address            `yaml:"keeper"`  // the same
 		Existing map[Service]string `yaml:"existing"`
+		// By which the site's own git server proves who it is. Empty if it has none that
+		// is asked over ssh.
+		GitHostKey string `yaml:"git_host_key"`
 		// The topics of the alerts start with it. Empty for the site's name.
 		AlertsPrefix string `yaml:"alerts_prefix"`
 		// An address outside that the watchdog calls. Empty if there is none, and secret

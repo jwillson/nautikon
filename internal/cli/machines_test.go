@@ -92,7 +92,9 @@ func (h realHost) site() *site.Site {
 	return s
 }
 
-func (h realHost) apply() []string { return h.nautikon("apply", "--secrets", h.folder+"/secrets") }
+func (h realHost) apply(more ...string) []string {
+	return h.nautikon("apply", append([]string{"--secrets", h.folder + "/secrets"}, more...)...)
+}
 
 func (h realHost) virsh(args ...string) {
 	h.Helper()
@@ -150,7 +152,7 @@ func (h realHost) works(commits string) {
 	git := "export GIT_SSH_COMMAND='ssh -i " + h.folder + "/admin -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'\n" +
 		"export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x\n" +
 		"rm -rf /tmp/gitops; git clone --quiet ssh://git@192.0.2.1/srv/git/gitops.git /tmp/gitops 2>/tmp/clone || { cat /tmp/clone; exit 1; }; cd /tmp/gitops\n"
-	if got := h.in(behind, git+"{ git log --format=%s --reverse 2>/dev/null || true; } | xargs; git commit --quiet --allow-empty -m another; git push --quiet origin HEAD:main"); got != commits {
+	if got := h.in(behind, git+"git log --format=%s --reverse | xargs; git commit --quiet --allow-empty -m another; git push --quiet origin HEAD:main"); got != commits {
 		h.Errorf("git has the commits %q, want %q", got, commits)
 	}
 }
@@ -303,9 +305,10 @@ func TestRealMachines(t *testing.T) {
 	}()
 
 	// Nobody knows when the power goes.
+	withRelease := h.apply("--release", smallRelease(t))
 	for range 8 {
 		after := fmt.Sprintf("%.1f", 1+rand.Float64()*40)
-		out, err := h.run(append([]string{"timeout", "--signal=KILL", after}, h.apply()...)...)
+		out, err := h.run(append([]string{"timeout", "--signal=KILL", after}, withRelease...)...)
 		t.Logf("killed after %s seconds:\n%s", after, out)
 		// The number depends on who wrote timeout. -1 means that it killed itself too.
 		if exit, ok := errors.AsType[*program.ExitError](err); err != nil && (!ok || !slices.Contains([]int{124, 137, -1}, exit.Code)) {
@@ -325,7 +328,7 @@ func TestRealMachines(t *testing.T) {
 			h.virsh("destroy", name)
 		}
 	}
-	t.Logf("the run that may finish:\n%s", h.must(h.apply()...))
+	t.Logf("the run that may finish:\n%s", h.must(withRelease...))
 	nothing := func() {
 		t.Helper()
 		if out := h.must(h.apply()...); strings.Contains(out, "missing") {
@@ -348,7 +351,8 @@ add behind "$(virsh --connect qemu:///system net-info small | sed -n 's/^Bridge:
 add people outside 203.0.113.37
 sudo ip -n people address add 203.0.113.50/24 dev card
 sudo ip -n people route add 192.0.2.0/24 via 203.0.113.37`)
-	h.works("")
+	const first = "The first files of the site small"
+	h.works(first)
 	h.tells("one")
 	if !h.opens() {
 		t.Error("the platform's store doesn't open by itself")
@@ -360,7 +364,7 @@ sudo ip -n people route add 192.0.2.0/24 via 203.0.113.37`)
 	h.virsh("destroy", "small-gateway")
 	h.virsh("start", "small-gateway")
 	h.in(behind, "for i in {1..180}; do dig +time=1 +tries=1 @192.0.2.1 k8s.example.org >/dev/null && curl --silent --max-time 1 --output /dev/null http://192.0.2.1:8088/ && exit; sleep 1; done; echo 'nobody answers'; exit 1")
-	h.works("another")
+	h.works(first + " another")
 	nothing()
 
 	// The keeper brings alerts again, but has lost its key. The watchdog notices it, and
@@ -389,7 +393,7 @@ sudo ip -n people route add 192.0.2.0/24 via 203.0.113.37`)
 		}
 	}
 	t.Logf("new machines:\n%s", h.must(h.apply()...))
-	h.works("another another")
+	h.works(first + " another another")
 	h.tells("three")
 	if !h.opens() {
 		t.Error("a new keeper doesn't open the platform's store")

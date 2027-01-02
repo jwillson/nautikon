@@ -131,7 +131,7 @@ func TestMistakes(t *testing.T) {
 		{"half a range", "{first: 192.0.2.70, last: 192.0.2.79}", "{first: 192.0.2.70}", 0, "clusters.platform.load_balancers needs first and last"},
 		{"load balancers over a machine", "last: 192.0.2.79", "last: 192.0.2.81", -35, "192.0.2.81 is in clusters.platform.load_balancers, so something else could get it"},
 		{"served address outside its range", "{gateway: 192.0.2.70,", "{gateway: 192.0.2.69,", 0, "192.0.2.69 is not in clusters.platform.load_balancers"},
-		{"storage pods over a machine", "{first: 198.51.100.160,", "{first: 198.51.100.87,", 53, "198.51.100.87 is in network.storage.pods, so something else could get it"},
+		{"storage pods over a machine", "{first: 198.51.100.160,", "{first: 198.51.100.87,", 54, "198.51.100.87 is in network.storage.pods, so something else could get it"},
 		{"machine with a pod's fixed address", "storage_address: 198.51.100.65", "storage_address: 198.51.100.193", 0, "198.51.100.193 is in network.storage.fixed, so something else could get it"},
 		{"fixed addresses elsewhere", "fixed: 198.51.100.192/29", "fixed: 203.0.113.192/29", 0, "203.0.113.192/29 is not a part of network.storage.network, 198.51.100.0/24"},
 		{"fixed addresses over the pods", "fixed: 198.51.100.192/29", "fixed: 198.51.100.184/29", 0, "network.storage.fixed overlaps with network.storage.pods"},
@@ -197,6 +197,9 @@ func TestMistakes(t *testing.T) {
 		{"git address in git's short form", "  # What the site has already", "  existing: {git: 'git@git.example.org:platform.git'}\n  # What the site has already", 0, "services.existing.git is not an address that Flux can read, such as ssh://git@git.example.org/platform.git"},
 		{"git address without a path", "  # What the site has already", "  existing: {git: 'ssh://git@git.example.org'}\n  # What the site has already", 0, "services.existing.git is not an address that Flux can read"},
 		{"password in the git address", "  # What the site has already", "  existing: {git: 'https://me:secret@git.example.org/a.git'}\n  # What the site has already", 0, "services.existing.git has a password in it, and everybody who reads the site's repository would see it"},
+		{"git server without its host key", "  # What the site has already", "  existing: {git: 'ssh://git@git.example.org:2222/a.git'}\n  # What the site has already", 0, "services.git_host_key is missing: the public key by which git.example.org proves who it is"},
+		{"host key with the name of the server", "  # What the site has already", "  existing: {git: 'ssh://git@git.example.org/a.git'}\n  git_host_key: git.example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICeOTAUHd09ihGvavRve0oOCLmaOjApzeP89v7etgMOJ\n  # What the site has already", 1, "services.git_host_key is not a public ssh key, such as ssh-ed25519 AAAA"},
+		{"host key that nothing needs", "  # What the site has already", "  existing: {git: 'https://git.example.org/a.git'}\n  git_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICeOTAUHd09ihGvavRve0oOCLmaOjApzeP89v7etgMOJ\n  # What the site has already", 1, "nothing uses services.git_host_key"},
 		{"bad prefix for the topics", "services:\n", "services:\n  alerts_prefix: My/Site\n", 1, `"My/Site" can't be services.alerts_prefix: use small letters`},
 		{"heartbeat without http", "  # What the site has already", "  heartbeat: 'outside.example.org/SECRET'\n  # What the site has already", 0, "services.heartbeat is not an address such as https://heartbeat.example.org/name"},
 		{"images without http", "  # What the site has already", "  existing: {images: 192.0.2.53}\n  # What the site has already", 0, "services.existing.images is not an address such as http://images.example.org"},
@@ -210,8 +213,8 @@ func TestMistakes(t *testing.T) {
 		{"unsealing without encryption", "  # What the site has already", "  existing: {unseal: 'http://unseal.example.org'}\n  # What the site has already", 0, "services.existing.unseal is not an address such as https://unseal.example.org"},
 		{"gateway missing", "  gateway: 192.0.2.1  #", "  #", -1, "services.gateway is missing"},
 		{"keeper missing", "  keeper: 192.0.2.12  #", "  #", -2, "services.keeper is missing"},
-		{"machine with the address of the site's DNS", "  # What the site has already", "  existing: {dns: 192.0.2.65}\n  # What the site has already", 66, "192.0.2.65 is already services.existing.dns"},
-		{"gateway that nothing needs", "  # What the site has already", "  existing: {router: 192.0.2.3, dhcp: 192.0.2.3, dns: 192.0.2.3, time: 192.0.2.3, git: 'ssh://git.example.org/a', images: 'http://images.example.org'}\n  # What the site has already", -4, "the site has every service of the gateway, so leave out services.gateway"},
+		{"machine with the address of the site's DNS", "  # What the site has already", "  existing: {dns: 192.0.2.65}\n  # What the site has already", 67, "192.0.2.65 is already services.existing.dns"},
+		{"gateway that nothing needs", "  # What the site has already", "  existing: {router: 192.0.2.3, dhcp: 192.0.2.3, dns: 192.0.2.3, time: 192.0.2.3, git: 'https://git.example.org/a', images: 'http://images.example.org'}\n  # What the site has already", -4, "the site has every service of the gateway, so leave out services.gateway"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -246,28 +249,28 @@ const storageNetwork = `  storage:  # optional: a second network, only for stora
 func TestMistakesThatComeTogether(t *testing.T) {
 	tests := []struct{ name, old, new, want string }{
 		{"no storage network", storageNetwork, "", `20: host.rdma_interface is there, and network.storage is missing
-69: storage-block-0 has a storage_address, and network.storage is missing
-76: storage-file-0 has a storage_address, and network.storage is missing
-104: platform-worker-0 has a storage_address, and network.storage is missing`},
-		{"storage role in another cluster", "role: worker\n", "role: object\n", `106: only the storage cluster has machines with the role object
-112: platform-worker-0 has a data_disk_gib, and only workers have one`},
-		{"load balancers over DHCP", "last: 192.0.2.79", "last: 192.0.2.160", `61: 192.0.2.84 is in clusters.platform.load_balancers, so something else could get it
-64: 192.0.2.89 is in clusters.platform.load_balancers, so something else could get it
-66: 192.0.2.81 is in clusters.platform.load_balancers, so something else could get it
-72: 192.0.2.85 is in clusters.platform.load_balancers, so something else could get it
-80: 192.0.2.87 is in clusters.platform.load_balancers, so something else could get it
-83: 192.0.2.90 is in clusters.platform.load_balancers, so something else could get it
-89: 192.0.2.91 is in clusters.platform.load_balancers, so something else could get it
-90: 192.0.2.92 is in clusters.platform.load_balancers, so something else could get it
-101: clusters.platform.load_balancers overlaps with the DHCP range`},
-		{"no control plane", "platform-0, role: control-plane", "platform-0, role: worker", `103: clusters.platform has no control plane
-104: platform-0 has a system disk of 40 GiB, and the images on a platform worker need 60`},
-		{"two file machines of one tier", "name: storage-0, role: control-plane", "name: storage-0, role: file, tier: home, storage_address: 198.51.100.81", `65: clusters.storage has no control plane
-80: the tier home has a file machine already, storage-0`},
-		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `80: clusters.storage.tiers has no tier scratch
-94: the tier home has no file machine`},
-		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `69: storage-block-0 has no tier
-93: the tier home has no block machine`},
+70: storage-block-0 has a storage_address, and network.storage is missing
+77: storage-file-0 has a storage_address, and network.storage is missing
+105: platform-worker-0 has a storage_address, and network.storage is missing`},
+		{"storage role in another cluster", "role: worker\n", "role: object\n", `107: only the storage cluster has machines with the role object
+113: platform-worker-0 has a data_disk_gib, and only workers have one`},
+		{"load balancers over DHCP", "last: 192.0.2.79", "last: 192.0.2.160", `62: 192.0.2.84 is in clusters.platform.load_balancers, so something else could get it
+65: 192.0.2.89 is in clusters.platform.load_balancers, so something else could get it
+67: 192.0.2.81 is in clusters.platform.load_balancers, so something else could get it
+73: 192.0.2.85 is in clusters.platform.load_balancers, so something else could get it
+81: 192.0.2.87 is in clusters.platform.load_balancers, so something else could get it
+84: 192.0.2.90 is in clusters.platform.load_balancers, so something else could get it
+90: 192.0.2.91 is in clusters.platform.load_balancers, so something else could get it
+91: 192.0.2.92 is in clusters.platform.load_balancers, so something else could get it
+102: clusters.platform.load_balancers overlaps with the DHCP range`},
+		{"no control plane", "platform-0, role: control-plane", "platform-0, role: worker", `104: clusters.platform has no control plane
+105: platform-0 has a system disk of 40 GiB, and the images on a platform worker need 60`},
+		{"two file machines of one tier", "name: storage-0, role: control-plane", "name: storage-0, role: file, tier: home, storage_address: 198.51.100.81", `66: clusters.storage has no control plane
+81: the tier home has a file machine already, storage-0`},
+		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `81: clusters.storage.tiers has no tier scratch
+95: the tier home has no file machine`},
+		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `70: storage-block-0 has no tier
+94: the tier home has no block machine`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -385,7 +388,8 @@ func TestASiteWithAllServicesNeedsNoMachineForThem(t *testing.T) {
     git: ssh://git@git.example.org/platform.git
     images: http://images.example.org
     unseal: https://unseal.example.org
-    alerts: https://alerts.example.org  #`)
+    alerts: https://alerts.example.org
+  git_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICeOTAUHd09ihGvavRve0oOCLmaOjApzeP89v7etgMOJ  #`)
 	// Nothing would notice when the clusters stop sending alerts.
 	if _, err := read(t, text); err == nil || !strings.Contains(err.Error(), "services.existing.watchdog is missing, and the site has no gateway or keeper that could run it") {
 		t.Errorf("got %v", err)

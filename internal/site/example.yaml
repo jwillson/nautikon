@@ -43,6 +43,7 @@ services:
   #   existing:
   #     dns: 192.0.2.53
   #     git: ssh://git@git.example.org/platform.git
+  #   git_host_key: ssh-ed25519 AAAA…  # by which that git server proves who it is
 
 # The clusters, in the order in which they are built. None of the networks may
 # overlap. Every disk says what happens to the data on it: erase or keep.

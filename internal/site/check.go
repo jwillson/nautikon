@@ -372,6 +372,14 @@ func (k *checker) services() {
 		}
 	}
 
+	if key := k.Services.GitHostKey; key != "" {
+		here := place{"services", "git_host_key"}
+		if !strings.HasPrefix(k.Services.Existing["git"], "ssh:") {
+			k.add(here, "nothing uses %s: it is for a git server of the site's own that is asked over ssh", here)
+		} else if !isPublicKey(key) {
+			k.add(here, "%s is not a public ssh key, such as ssh-ed25519 AAAA…", here)
+		}
+	}
 	if prefix := k.Services.AlertsPrefix; prefix != "" {
 		if bad := badName(prefix); bad != "" {
 			k.add(place{"services", "alerts_prefix"}, "%q can't be services.alerts_prefix: %s", prefix, bad)
@@ -398,6 +406,8 @@ func (k *checker) git(at place, where string) {
 		k.add(at, "%s is not an address that Flux can read, such as ssh://git@git.example.org/platform.git", at)
 	} else if _, ok := address.User.Password(); ok {
 		k.add(at, "%s has a password in it, and everybody who reads the site's repository would see it", at)
+	} else if address.Scheme == "ssh" && k.Services.GitHostKey == "" {
+		k.add(at, "services.git_host_key is missing: the public key by which %s proves who it is. ssh-keyscan -t ed25519 shows it, and whoever runs the server can say whether it is the right one", address.Hostname())
 	}
 }
 

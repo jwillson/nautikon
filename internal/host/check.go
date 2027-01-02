@@ -36,7 +36,7 @@ func Examine(ctx context.Context, s System, site *site.Site) (*Host, []Finding) 
 	all := []Finding{
 		{Need: "KVM, which runs the machines", Err: kvm},
 		{Need: "systemd, which runs the power control", Err: s.systemd()},
-		{Need: "the programs virsh and qemu-img", Err: s.programs("virsh", "qemu-img")},
+		{Need: "the programs virsh, qemu-img, git and ssh", Err: s.programs("virsh", "qemu-img", "git", "ssh")},
 		{Need: "sops, which encrypts the site's secrets", Err: s.sops()},
 	}
 	known := false // what libvirt has
@@ -105,11 +105,11 @@ func (s System) lacks(names ...string) error {
 			systems = append(systems, strings.Fields(strings.Trim(value, `"'`))...)
 		}
 	}
-	install := " Install libvirt, QEMU, UEFI firmware for it (OVMF) and the program setfacl"
+	install := " Install libvirt, QEMU, UEFI firmware for it (OVMF), git, ssh and the program setfacl"
 	for system, command := range map[string]string{
-		"debian": "apt install libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils ovmf acl",
-		"fedora": "dnf install libvirt qemu-kvm qemu-img edk2-ovmf acl",
-		"arch":   "pacman -S --needed libvirt qemu-base edk2-ovmf acl",
+		"debian": "apt install libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils ovmf acl git openssh-client",
+		"fedora": "dnf install libvirt qemu-kvm qemu-img edk2-ovmf acl git openssh-clients",
+		"arch":   "pacman -S --needed libvirt qemu-base edk2-ovmf acl git openssh",
 	} {
 		if slices.Contains(systems, system) {
 			install = " To install all that nautikon needs:\n  sudo " + command
