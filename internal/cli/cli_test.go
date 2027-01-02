@@ -2,12 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"testing"
 
+	program "github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/site"
 )
 
@@ -31,10 +33,14 @@ func TestInitWritesAFileThatCheckAccepts(t *testing.T) {
 	if code != 0 {
 		t.Fatal(stderr)
 	}
-	const want = `example is in order: 3 clusters with 9 machines. Nothing was changed.
+	const want = `example is in order: 3 clusters with 11 machines. Nothing was changed.
+
+The machines' own disks can grow to 500 GiB together, in /var/lib/nautikon of host.example.org.
 
 Building it would ERASE these disks of host.example.org:
   /dev/disk/by-id/ata-EXAMPLE_OBJECT     for storage-object-0
+  /dev/disk/by-id/ata-EXAMPLE_OBJECT_1   for storage-object-1
+  /dev/disk/by-id/ata-EXAMPLE_OBJECT_2   for storage-object-2
   /dev/disk/by-id/nvme-EXAMPLE_PLATFORM  for platform-worker-0
 
 It would use these with the data that is on them:
@@ -80,6 +86,139 @@ func TestCheckSaysWhenNoDiskIsErased(t *testing.T) {
 	stdout, stderr, _ := run(t, "check", "--site", path)
 	if !strings.Contains(stdout, "Building it would erase no disk of host.example.org.\n") {
 		t.Errorf("got\n%s%s", stdout, stderr)
+	}
+}
+
+func TestRenderWritesTheRepository(t *testing.T) {
+	dir := t.TempDir()
+	path, release, to := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "release"), filepath.Join(dir, "repository")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
+		if err := os.MkdirAll(filepath.Join(release, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr, code := run(t, "render", "--site", path, "--release", release, "--to", to)
+	if code != 0 || stdout != to+" is written, with the values of example in site/site.yaml.\n" {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(to, "site", "site.yaml")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRenderSaysWhatIsStillMissing(t *testing.T) {
+	dir := t.TempDir()
+	path, release, to := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "release"), filepath.Join(dir, "repository")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform/a"} {
+		if err := os.MkdirAll(filepath.Join(release, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const needs = "resources: [../../site/storage/san-ca.sops.yaml]\n"
+	if err := os.WriteFile(filepath.Join(release, "platform", "a", "kustomization.yaml"), []byte(needs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := run(t, "render", "--site", path, "--release", release, "--to", to)
+	const want = `
+These files are still missing, and what reads them can't start:
+  site/storage/san-ca.sops.yaml
+`
+	if code != 0 || !strings.HasSuffix(stdout, want) {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestRenderWithTheWrongSecrets(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "site.yaml")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := run(t, "render", "--site", path, "--release", dir, "--secrets", filepath.Join(dir, "none"), "--to", filepath.Join(dir, "repository"))
+	if code != 1 || !strings.Contains(stderr, "has no secrets yet: make them with nautikon secrets") {
+		t.Errorf("code %d, %s", code, stderr)
+	}
+}
+
+func TestSecretsSaysWhatItMade(t *testing.T) {
+	if err := program.Run(t.Context(), program.Cmd{Args: []string{"sops", "--version"}}); errors.Is(err, program.ErrNotFound) {
+		t.Skip("there is no sops here") // the tests of the package secrets make sure that CI has it
+	}
+	dir := t.TempDir()
+	path, to := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "secrets")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := run(t, "secrets", "--site", path, "--to", to)
+	want := "Made in " + to + `:
+  keys/platform.agekey
+  keys/storage.agekey
+  site/storage/consumers.sops.yaml
+  site/storage/rustfs-root.sops.yaml
+  site/storage/san-ca.crt
+  site/storage/san-ca.sops.yaml
+
+Keep a copy of this folder in a safe place. Without its keys nobody can read the secrets of the site again.
+`
+	if code != 0 || stdout != want {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+	if stdout, stderr, code = run(t, "secrets", "--site", path, "--to", to); code != 0 || stdout != to+" has every secret already. Nothing was changed.\n" {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestUpdate(t *testing.T) {
+	dir := t.TempDir()
+	path, repository := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "repository")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for release, text := range map[string]string{"old": "a: 1\n", "new": "a: 2\nb: ../../site/storage/san-ca.crt\n"} {
+		for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
+			if err := os.MkdirAll(filepath.Join(dir, release, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, release, "platform", "a.yaml"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, stderr, code := run(t, "render", "--site", path, "--release", filepath.Join(dir, "old"), "--to", repository); code != 0 {
+		t.Fatal(stderr)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "test"}} {
+		if err := program.Run(t.Context(), program.Cmd{Args: append([]string{"git", "-C", repository}, args...)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update := func(old, release string) (string, string, int) {
+		return run(t, "update", "--site", path, "--old-release", filepath.Join(dir, old), "--release", filepath.Join(dir, release), "--repository", repository)
+	}
+	if stdout, stderr, code := update("old", "old"); code != 0 || stdout != repository+" is up to date already. Nothing was changed.\n" {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+	stdout, stderr, code := update("old", "new")
+	want := repository + ` is updated: 1 files written, 0 removed. Nothing is committed yet.
+Look at it with git diff. When you commit and push it, Flux changes the clusters.
+
+These files are still missing, and what reads them can't start:
+  site/storage/san-ca.crt
+`
+	if code != 0 || stdout != want {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestRenderNeedsToKnowWhere(t *testing.T) {
+	if _, stderr, code := run(t, "render"); code != 1 || !strings.Contains(stderr, `"release", "to" not set`) {
+		t.Errorf("code %d, %s", code, stderr)
 	}
 }
 

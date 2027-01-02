@@ -48,6 +48,24 @@ func (n *Network) UnmarshalText(text []byte) error {
 	return nil
 }
 
+// Range is a row of addresses, with the first and the last one.
+type Range struct {
+	First Address `yaml:"first"`
+	Last  Address `yaml:"last"`
+}
+
+// IsValid tells if the range has both ends.
+func (r Range) IsValid() bool { return r.First.IsValid() && r.Last.IsValid() }
+
+// Contains tells if the address is in the range.
+func (r Range) Contains(a Address) bool {
+	return r.IsValid() && r.First.Compare(a.Addr) <= 0 && a.Compare(r.Last.Addr) <= 0
+}
+
+func (r Range) overlaps(other Range) bool {
+	return r.IsValid() && other.IsValid() && r.First.Compare(other.Last.Addr) <= 0 && other.First.Compare(r.Last.Addr) <= 0
+}
+
 // Count is a whole number above 0.
 type Count int
 
@@ -86,6 +104,25 @@ func (r *Role) UnmarshalText(text []byte) error {
 	return fmt.Errorf("%q is not a role: use control-plane, worker, block, file or object", text)
 }
 
+// Protection is how the disks of a tier work together.
+type Protection string
+
+// The protections.
+const (
+	Mirror Protection = "mirror" // two disks with the same data
+	Stripe Protection = "stripe" // every disk has a part, and all are needed
+)
+
+// UnmarshalText reads a protection.
+func (p *Protection) UnmarshalText(text []byte) error {
+	switch protection := Protection(text); protection {
+	case Mirror, Stripe, "":
+		*p = protection
+		return nil
+	}
+	return fmt.Errorf("%q doesn't protect a tier: use mirror or stripe", text)
+}
+
 // Data says what happens to the data on a disk.
 type Data string
 
@@ -113,6 +150,10 @@ var (
 	gatewayServices = []Service{"router", "dhcp", "dns", "time", "git", "images"}
 	keeperServices  = []Service{"unseal", "alerts"}
 )
+
+// watchdog notices when the clusters stop sending alerts. Either machine can
+// run it.
+const watchdog Service = "watchdog"
 
 // mistake is something in the site file that is wrong.
 type mistake struct {

@@ -35,9 +35,12 @@ func checkCommand() *cobra.Command {
 
 // summary says what the site file would build, and what it would erase.
 func summary(s *site.Site) ([]byte, error) {
-	clusters, machines := s.InOrder(), 0
+	clusters, machines, size := s.InOrder(), 0, 0
 	for _, c := range clusters {
 		machines += len(c.Machines)
+		for _, m := range c.Machines {
+			size += int(m.SystemDiskGiB + m.DataDiskGiB)
+		}
 	}
 	disks := map[site.Data][]site.MachineDisk{}
 	for _, d := range s.Disks() {
@@ -46,6 +49,9 @@ func summary(s *site.Site) ([]byte, error) {
 
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "%s is in order: %d clusters with %d machines. Nothing was changed.\n\n", s.Name, len(clusters), machines)
+	// Each cluster's disks can fit alone and not together. Only the host knows
+	// how much room it has.
+	fmt.Fprintf(&out, "The machines' own disks can grow to %d GiB together, in %s of %s.\n\n", size, s.Host.Images, s.HostName())
 	if len(disks[site.Erase]) == 0 {
 		fmt.Fprintf(&out, "Building it would erase no disk of %s.\n", s.HostName())
 	} else {

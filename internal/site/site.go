@@ -34,12 +34,13 @@ type Site struct {
 	} `yaml:"host"`
 	Network struct {
 		Machines Network `yaml:"machines"`
-		DHCP     struct {
-			First Address `yaml:"first"`
-			Last  Address `yaml:"last"`
-		} `yaml:"dhcp"`
-		Storage Network `yaml:"storage"` // the zero value if there is none
-		Uplink  struct {
+		DHCP     Range   `yaml:"dhcp"`
+		Storage  struct {
+			Network Network `yaml:"network"` // the zero value if there is none
+			Pods    Range   `yaml:"pods"`    // the same
+			Fixed   Network `yaml:"fixed"`   // the zero value if no pod has a fixed address
+		} `yaml:"storage"`
+		Uplink struct {
 			Network Network `yaml:"network"` // the zero value if the site file has no uplink
 			Router  Address `yaml:"router"`  // the zero value if DHCP decides
 			Gateway Address `yaml:"gateway"` // the same
@@ -49,21 +50,42 @@ type Site struct {
 		Gateway  Address            `yaml:"gateway"` // the zero value if the site has all its services
 		Keeper   Address            `yaml:"keeper"`  // the same
 		Existing map[Service]string `yaml:"existing"`
+		// The topics of the alerts start with it. Empty for the site's name.
+		AlertsPrefix string `yaml:"alerts_prefix"`
 	} `yaml:"services"`
 	Clusters struct {
 		Management Cluster `yaml:"management"`
-		Storage    Cluster `yaml:"storage"`
-		Platform   Cluster `yaml:"platform"`
+		Storage    struct {
+			Cluster `yaml:",inline"`
+			Tiers   map[string]Tier `yaml:"tiers"`
+			IQNBase string          `yaml:"iqn"` // empty for the one that IQN makes
+		} `yaml:"storage"`
+		Platform Cluster `yaml:"platform"`
 	} `yaml:"clusters"`
+	Users []User `yaml:"users"`
+}
+
+// User is a person with an account in Slurm and its portal.
+type User struct {
+	Name   string `yaml:"name"`
+	UID    Count  `yaml:"uid"`
+	SSHKey string `yaml:"ssh_key"` // empty for somebody who uses only the portal
 }
 
 // Cluster is one Kubernetes cluster.
 type Cluster struct {
-	API       Address            `yaml:"api"`
-	Pods      Network            `yaml:"pods"`
-	Services  Network            `yaml:"services"`
-	Addresses map[string]Address `yaml:"addresses"` // what it serves beside its machines
-	Machines  []Machine          `yaml:"machines"`
+	Name          string             `yaml:"name"` // empty for its name in the site file
+	API           Address            `yaml:"api"`
+	Pods          Network            `yaml:"pods"`
+	Services      Network            `yaml:"services"`
+	LoadBalancers Range              `yaml:"load_balancers"` // the zero value if there is none
+	Addresses     map[string]Address `yaml:"addresses"`      // what it serves beside its machines
+	Machines      []Machine          `yaml:"machines"`
+}
+
+// Tier is a part of the storage for files, on disks of its own.
+type Tier struct {
+	Protect Protection `yaml:"protect"`
 }
 
 // Machine is one virtual machine.
@@ -92,12 +114,53 @@ type NamedCluster struct {
 	*Cluster
 }
 
+// DisplayName is the name that the cluster has in DNS and on the storage.
+func (c NamedCluster) DisplayName() string { return cmp.Or(c.Cluster.Name, c.Name) }
+
+// IQN is the start of the names that the disks of the storage cluster have in
+// the network. A running site can't change it. Its date has to be the same
+// each time, so it is not today's.
+func (s *Site) IQN() string {
+	if s.Clusters.Storage.IQNBase != "" {
+		return s.Clusters.Storage.IQNBase
+	}
+	words := strings.Split(s.Zone, ".")
+	slices.Reverse(words)
+	return "iqn.2027-01." + strings.Join(words, ".") + "." + cmp.Or(s.Clusters.Storage.Name, storageCluster)
+}
+
+// URL is where the clusters find a service: the site's own, or the one on
+// nautikon's machine. It has no slash at its end.
+func (s *Site) URL(service Service) string {
+	if url := s.Services.Existing[service]; url != "" {
+		return strings.TrimRight(url, "/")
+	}
+	gateway, keeper := s.Services.Gateway, s.Services.Keeper
+	switch service {
+	case "git":
+		return "ssh://git@" + gateway.String() + "/srv/git/gitops.git"
+	case "images":
+		return "http://" + gateway.String() + ":8088"
+	case "alerts":
+		return "http://" + keeper.String() + ":2586"
+	case "unseal":
+		return "https://" + keeper.String() + ":8200"
+	case watchdog:
+		// Away from the alerts, so that each can report the other's silence.
+		if !gateway.IsValid() {
+			gateway = keeper
+		}
+		return "http://" + gateway.String() + ":9095"
+	}
+	return ""
+}
+
 // InOrder returns the clusters in the order in which they are built.
 func (s *Site) InOrder() []NamedCluster {
 	return []NamedCluster{
 		{"management", &s.Clusters.Management},
-		{storageCluster, &s.Clusters.Storage},
-		{"platform", &s.Clusters.Platform},
+		{storageCluster, &s.Clusters.Storage.Cluster},
+		{platformCluster, &s.Clusters.Platform},
 	}
 }
 
@@ -106,7 +169,10 @@ func (s *Site) HostName() string {
 	return s.Host.SSH[strings.LastIndex(s.Host.SSH, "@")+1:]
 }
 
-const storageCluster = "storage"
+const (
+	storageCluster  = "storage"
+	platformCluster = "platform"
+)
 
 // MachineDisk is a disk with the name of the machine that gets it.
 type MachineDisk struct {

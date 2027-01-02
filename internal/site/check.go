@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -19,12 +20,42 @@ var (
 	domainName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 	release    = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 	interfaces = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`) // Linux allows 15 characters
+	iqn        = regexp.MustCompile(`^iqn\.[0-9]{4}-[0-9]{2}(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 	partition  = regexp.MustCompile(`^(.+)-part[0-9]+$`)
 )
 
 // Cluster API adds two parts of six characters to a machine's name, and the
 // result may have 63.
 const longestName = 51
+
+// The file system of a tier has the label san- and its name, and XFS allows 12
+// characters.
+const longestTier = 8
+
+// The accounts of people in Linux. Those below belong to the system and to
+// services such as Slurm.
+const firstUID, lastUID, longestUser = 1000, 59999, 32
+
+// yamlWords are names that YAML reads as true, false or nothing. A release uses
+// names without quotes.
+var yamlWords = []string{"y", "n", "yes", "no", "on", "off", "true", "false", "null"}
+
+// badName says what is wrong with a name that goes into a release, or nothing.
+func badName(name string) string {
+	switch {
+	case !label.MatchString(name) || name[0] < 'a':
+		return "use small letters, digits and -, and start with a letter"
+	case slices.Contains(yamlWords, name):
+		return "YAML reads it as something else"
+	}
+	return ""
+}
+
+// The object store's servers, which the release counts.
+const objectMachines = 3
+
+// In GiB. In the reference 40 filled up with images, and 60 was enough.
+const smallestSystemDisk = 60
 
 // place leads to a value in the file, such as clusters, platform, api.
 type place []any
@@ -45,6 +76,9 @@ type checker struct {
 	root     *yaml.Node
 	mistakes []mistake
 	claimed  map[netip.Addr]string // who has an address
+
+	onMachines, onStorage []reserved // in the two networks
+	fixed                 Network    // in the storage network
 }
 
 func (k *checker) add(at place, format string, args ...any) {
@@ -56,22 +90,24 @@ func check(s *Site, root *yaml.Node) []mistake {
 	k := &checker{Site: s, root: root, claimed: map[netip.Addr]string{}}
 	k.general()
 	k.networks()
-	k.dhcp()
+	k.ranges()
 	k.uplink()
 	k.services()
 	k.names()
 	for _, c := range s.InOrder() {
 		k.cluster(c)
 	}
+	k.storage()
 	k.disks()
+	k.users()
 	return k.mistakes
 }
 
 func (k *checker) general() {
 	if k.Name == "" {
 		k.add(place{"name"}, "name is missing")
-	} else if !label.MatchString(k.Name) {
-		k.add(place{"name"}, "%q can't be the site's name: use small letters, digits and -", k.Name)
+	} else if bad := badName(k.Name); bad != "" {
+		k.add(place{"name"}, "%q can't be the site's name: %s", k.Name, bad)
 	}
 	if k.Zone == "" {
 		k.add(place{"zone"}, "zone is missing")
@@ -85,6 +121,8 @@ func (k *checker) general() {
 	}
 	if k.Admin.User == "" {
 		k.add(place{"admin", "user"}, "admin.user is missing")
+	} else if bad := badName(k.Admin.User); bad != "" {
+		k.add(place{"admin", "user"}, "%q can't be the name of admin.user: %s", k.Admin.User, bad)
 	}
 	if len(k.Admin.SSHKeys) == 0 {
 		k.add(place{"admin", "ssh_keys"}, "admin.ssh_keys has no key, so nobody could log in to the machines")
@@ -108,7 +146,7 @@ func (k *checker) general() {
 		if !interfaces.MatchString(card) {
 			k.add(at, "%q is not the name of a network card, such as enp4s0", card)
 		}
-		if !k.Network.Storage.IsValid() {
+		if !k.Network.Storage.Network.IsValid() {
 			k.add(at, "%s is there, and network.storage is missing", at)
 		}
 	}
@@ -132,7 +170,7 @@ func (k *checker) networks() {
 	}
 	all := []network{
 		{place{"network", "machines"}, k.Network.Machines},
-		{place{"network", "storage"}, k.Network.Storage},
+		{place{"network", "storage", "network"}, k.Network.Storage.Network},
 		{place{"network", "uplink", "network"}, k.Network.Uplink.Network},
 	}
 	if !k.Network.Machines.IsValid() {
@@ -158,17 +196,67 @@ func (k *checker) networks() {
 	}
 }
 
-func (k *checker) dhcp() {
-	at := place{"network", "dhcp"}
-	first, last := k.Network.DHCP.First, k.Network.DHCP.Last
-	if !first.IsValid() || !last.IsValid() {
-		k.add(at, "network.dhcp needs first and last")
+// reserved is a range from which something else hands out addresses.
+type reserved struct {
+	name string
+	Range
+}
+
+func (k *checker) ranges() {
+	machines := k.Network.Machines
+	k.onMachines = k.reserve(nil, place{"network", "dhcp"}, "the DHCP range", k.Network.DHCP, machines, "network.machines")
+	for _, c := range k.InOrder() {
+		at := place{"clusters", c.Name, "load_balancers"}
+		if c.LoadBalancers != (Range{}) {
+			k.onMachines = k.reserve(k.onMachines, at, at.String(), c.LoadBalancers, machines, "network.machines")
+		} else if c.Name == platformCluster {
+			k.add(at, "%s is missing", at)
+		}
+	}
+
+	storage := k.Network.Storage
+	if !storage.Network.IsValid() {
+		if storage.Pods != (Range{}) || storage.Fixed.IsValid() {
+			k.add(place{"network", "storage"}, "network.storage.network is missing")
+		}
 		return
 	}
-	inside := k.inside(at.to("first"), first, k.Network.Machines, "network.machines")
-	if k.inside(at.to("last"), last, k.Network.Machines, "network.machines") && inside && last.Less(first.Addr) {
-		k.add(at, "the DHCP range ends before it starts")
+	at := place{"network", "storage", "pods"}
+	k.onStorage = k.reserve(nil, at, at.String(), storage.Pods, storage.Network, "network.storage.network")
+	if !storage.Fixed.IsValid() {
+		return
 	}
+	at = place{"network", "storage", "fixed"}
+	if !storage.Network.Contains(storage.Fixed.Addr()) || storage.Fixed.Bits() <= storage.Network.Bits() {
+		k.add(at, "%s is not a part of network.storage.network, %s", storage.Fixed, storage.Network)
+		return
+	}
+	if k.Network.Storage.Fixed.Contains(storage.Pods.First.Addr) || storage.Pods.Contains(Address{storage.Fixed.Addr()}) {
+		k.add(at, "%s overlaps with network.storage.pods", at)
+	}
+	k.fixed = storage.Fixed
+}
+
+// reserve checks a range and adds it to the others in the same network.
+func (k *checker) reserve(others []reserved, at place, name string, r Range, n Network, network string) []reserved {
+	if !r.IsValid() {
+		k.add(at, "%s needs first and last", at)
+		return others
+	}
+	first, last := k.inside(at.to("first"), r.First, n, network), k.inside(at.to("last"), r.Last, n, network)
+	if !first || !last {
+		return others
+	}
+	if r.Last.Less(r.First.Addr) {
+		k.add(at, "%s ends before it starts", name)
+		return others
+	}
+	for _, other := range others {
+		if r.overlaps(other.Range) {
+			k.add(at, "%s overlaps with %s", name, other.name)
+		}
+	}
+	return append(others, reserved{name, r})
 }
 
 func (k *checker) uplink() {
@@ -218,11 +306,17 @@ func (k *checker) claim(at place, a Address, owner string) {
 	if !k.inside(at, a, k.Network.Machines, "network.machines") {
 		return
 	}
-	first, last := k.Network.DHCP.First, k.Network.DHCP.Last
-	if first.IsValid() && last.IsValid() && first.Compare(a.Addr) <= 0 && a.Compare(last.Addr) <= 0 {
-		k.add(at, "%s is in the DHCP range, so another machine could get it", a)
-	}
+	k.free(at, a, k.onMachines)
 	k.own(at, a, owner)
+}
+
+// free reports an address that something else could hand out.
+func (k *checker) free(at place, a Address, ranges []reserved) {
+	for _, r := range ranges {
+		if r.Contains(a) {
+			k.add(at, "%s is in %s, so something else could get it", a, r.name)
+		}
+	}
 }
 
 func (k *checker) own(at place, a Address, owner string) {
@@ -235,7 +329,7 @@ func (k *checker) own(at place, a Address, owner string) {
 
 func (k *checker) services() {
 	at := place{"services", "existing"}
-	known := slices.Concat(gatewayServices, keeperServices)
+	known := slices.Concat(gatewayServices, keeperServices, []Service{watchdog})
 	for _, service := range slices.Sorted(maps.Keys(k.Services.Existing)) {
 		where := k.Services.Existing[service]
 		here := at.to(string(service))
@@ -243,6 +337,10 @@ func (k *checker) services() {
 			k.add(here, "there is no service %q: nautikon knows %s", service, join(known))
 		} else if where == "" {
 			k.add(here, "%s doesn't say where it is", here)
+		} else if service == "git" {
+			k.git(here, where)
+		} else if slices.Contains([]Service{"images", "unseal", "alerts", watchdog}, service) {
+			k.web(here, service, where)
 		}
 		// One address can have several of the site's services.
 		if ip, err := netip.ParseAddr(where); err == nil && k.claimed[ip] == "" {
@@ -250,9 +348,44 @@ func (k *checker) services() {
 		}
 	}
 
+	if prefix := k.Services.AlertsPrefix; prefix != "" {
+		if bad := badName(prefix); bad != "" {
+			k.add(place{"services", "alerts_prefix"}, "%q can't be services.alerts_prefix: %s", prefix, bad)
+		}
+	}
 	k.required(place{"host", "address"}, k.Host.Address)
 	k.serviceMachine("gateway", k.Services.Gateway, gatewayServices)
 	k.serviceMachine("keeper", k.Services.Keeper, keeperServices)
+	if _, ok := k.Services.Existing[watchdog]; !ok && !k.Services.Gateway.IsValid() && !k.Services.Keeper.IsValid() {
+		k.add(at, "%s is missing, and the site has no gateway or keeper that could run it", at.to(string(watchdog)))
+	}
+}
+
+// git checks the address that every cluster's Flux reads the repository from.
+func (k *checker) git(at place, where string) {
+	address, err := url.Parse(where)
+	if err != nil || address.Scheme != "ssh" && address.Scheme != "https" || address.Hostname() == "" || strings.Trim(address.Path, "/") == "" {
+		// Without the value: a password could be in it.
+		k.add(at, "%s is not an address that Flux can read, such as ssh://git@git.example.org/platform.git", at)
+	} else if _, ok := address.User.Password(); ok {
+		k.add(at, "%s has a password in it, and everybody who reads the site's repository would see it", at)
+	}
+}
+
+// web checks the address of a service that the clusters reach with HTTP.
+func (k *checker) web(at place, service Service, where string) {
+	scheme := "https"
+	if service == "images" {
+		scheme = "http" // what it serves is checked by its sum
+	}
+	address, err := url.Parse(where)
+	if err != nil || address.Scheme != "https" && (address.Scheme != "http" || service == "unseal") ||
+		address.Hostname() == "" || strings.ContainsAny(where, "?#$ ") {
+		// Without the value: a password could be in it.
+		k.add(at, "%s is not an address such as %s://%s.example.org", at, scheme, service)
+	} else if address.User != nil {
+		k.add(at, "%s has a password in it, and everybody who reads the site's repository would see it", at)
+	}
 }
 
 // serviceMachine checks a machine that nautikon makes only if the site lacks
@@ -283,6 +416,17 @@ func (k *checker) required(at place, a Address) {
 }
 
 func (k *checker) names() {
+	clusters := map[string]bool{}
+	for _, c := range k.InOrder() {
+		at, name := place{"clusters", c.Name, "name"}, c.DisplayName()
+		if bad := badName(name); bad != "" {
+			k.add(at, "%q can't be the name of a cluster: %s", name, bad)
+		} else if clusters[name] {
+			k.add(at, "%s is already the name of a cluster", name)
+		}
+		clusters[name] = true
+	}
+
 	taken := map[string]bool{}
 	for _, c := range k.InOrder() {
 		for i, m := range c.Machines {
@@ -306,7 +450,20 @@ func (k *checker) cluster(c NamedCluster) {
 	at := place{"clusters", c.Name}
 	k.required(at.to("api"), c.API)
 	for _, name := range slices.Sorted(maps.Keys(c.Addresses)) {
-		k.required(at.to("addresses", name), c.Addresses[name])
+		here := at.to("addresses", name)
+		// It becomes a part of a variable's name.
+		if !label.MatchString(name) {
+			k.add(here, "%q can't be the name of an address: use small letters, digits and -", name)
+		}
+		a := c.Addresses[name]
+		switch {
+		case !a.IsValid() || !c.LoadBalancers.IsValid() || c.LoadBalancers.Last.Less(c.LoadBalancers.First.Addr):
+			k.required(here, a)
+		case !c.LoadBalancers.Contains(a):
+			k.add(here, "%s is not in %s, where its service gets it from", a, at.to("load_balancers"))
+		default:
+			k.own(here, a, here.String())
+		}
 	}
 
 	controlPlanes := 0
@@ -324,7 +481,6 @@ func (k *checker) cluster(c NamedCluster) {
 		// adds one that can fail.
 		k.add(at.to("machines"), "%s has %d control planes: use 1, 3 or 5", at, controlPlanes)
 	}
-	k.tiers(at.to("machines"), c.Machines)
 }
 
 func (k *checker) machine(at place, cluster string, m Machine) {
@@ -336,9 +492,13 @@ func (k *checker) machine(at place, cluster string, m Machine) {
 	}
 	if m.StorageAddress.IsValid() {
 		here := at.to("storage_address")
-		if !k.Network.Storage.IsValid() {
+		if !k.Network.Storage.Network.IsValid() {
 			k.add(here, "%s has a storage_address, and network.storage is missing", name)
-		} else if k.inside(here, m.StorageAddress, k.Network.Storage, "network.storage") {
+		} else if k.inside(here, m.StorageAddress, k.Network.Storage.Network, "network.storage.network") {
+			k.free(here, m.StorageAddress, k.onStorage)
+			if k.fixed.IsValid() && k.fixed.Contains(m.StorageAddress.Addr) {
+				k.add(here, "%s is in network.storage.fixed, so something else could get it", m.StorageAddress)
+			}
 			k.own(here, m.StorageAddress, "the storage_address of "+name)
 		}
 	}
@@ -361,6 +521,9 @@ func (k *checker) machine(at place, cluster string, m Machine) {
 			k.add(at.to("memory_gib"), "%s has 1 GiB of memory, and kubeadm wants 1700 MiB for a control plane", name)
 		}
 	case Worker:
+		if cluster == platformCluster && m.SystemDiskGiB > 0 && m.SystemDiskGiB < smallestSystemDisk {
+			k.add(at.to("system_disk_gib"), "%s has a system disk of %d GiB, and the images on a platform worker need %d", name, m.SystemDiskGiB, smallestSystemDisk)
+		}
 	case Block, File, Object:
 		if cluster != storageCluster {
 			k.add(at.to("role"), "only the storage cluster has machines with the role %s", m.Role)
@@ -378,25 +541,90 @@ func (k *checker) machine(at place, cluster string, m Machine) {
 	}
 }
 
-// tiers checks that every tier has both machines it needs.
-func (k *checker) tiers(at place, machines []Machine) {
-	type half struct {
-		tier string
-		role Role
+// storage checks what the programs on the storage cluster would refuse.
+func (k *checker) storage() {
+	cluster := k.Clusters.Storage
+	at := place{"clusters", storageCluster}
+	if base := cluster.IQNBase; base != "" && !iqn.MatchString(base) {
+		k.add(at.to("iqn"), "%q is not the start of iSCSI names, such as iqn.2027-01.org.example", base)
 	}
-	has := map[half]bool{}
-	for _, m := range machines {
-		has[half{m.Tier, m.Role}] = true
+
+	objects := 0
+	machines := map[string]map[Role]string{} // by tier
+	for i, m := range cluster.Machines {
+		here := at.to("machines", i)
+		switch m.Role {
+		case Object:
+			objects++
+			if len(m.Disks) != 1 {
+				k.add(here.to("disks"), "%s has %d disks, and an object machine needs exactly 1", m.Name, len(m.Disks))
+			}
+		case Block, File:
+			what := "files"
+			if m.Role == Block {
+				what = "its disks"
+			}
+			if !m.StorageAddress.IsValid() {
+				k.add(here.to("storage_address"), "%s has no storage_address, and it serves %s there", m.Name, what)
+			}
+			if m.Tier == "" {
+				continue // reported with the machine
+			}
+			tier, ok := cluster.Tiers[m.Tier]
+			if !ok {
+				k.add(here.to("tier"), "clusters.storage.tiers has no tier %s", m.Tier)
+				continue
+			}
+			if machines[m.Tier] == nil {
+				machines[m.Tier] = map[Role]string{}
+			}
+			if other := machines[m.Tier][m.Role]; other != "" {
+				k.add(here.to("tier"), "the tier %s has a %s machine already, %s", m.Tier, m.Role, other)
+			}
+			machines[m.Tier][m.Role] = m.Name
+			if m.Role == Block {
+				k.array(here.to("disks"), m, tier)
+			}
+		case ControlPlane, Worker:
+		}
 	}
-	for i, m := range machines {
-		if m.Tier == "" {
-			continue
+	if objects != objectMachines {
+		k.add(at.to("machines"), "clusters.storage has %d object machines, and the release needs %d", objects, objectMachines)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(cluster.Tiers)) {
+		here := at.to("tiers", name)
+		if !label.MatchString(name) || len(name) > longestTier {
+			k.add(here, "%q can't be the name of a tier: use small letters, digits and -, at most %d", name, longestTier)
 		}
-		if m.Role == Block && !has[half{m.Tier, File}] {
-			k.add(at.to(i, "tier"), "the tier %s has no file machine", m.Tier)
+		if cluster.Tiers[name].Protect == "" {
+			k.add(here, "%s doesn't say how it is protected: use mirror or stripe", here)
 		}
-		if m.Role == File && !has[half{m.Tier, Block}] {
-			k.add(at.to(i, "tier"), "the tier %s has no block machine", m.Tier)
+		var missing []string
+		for _, role := range []Role{Block, File} {
+			if machines[name][role] == "" {
+				missing = append(missing, fmt.Sprintf("no %s machine", role))
+			}
+		}
+		if len(missing) > 0 {
+			k.add(here, "the tier %s has %s", name, strings.Join(missing, " and "))
+		}
+	}
+}
+
+// array checks the disks of a tier.
+func (k *checker) array(at place, m Machine, tier Tier) {
+	n := len(m.Disks)
+	switch {
+	case tier.Protect == Mirror && n != 2:
+		k.add(at, "%s has %d disks, and a mirror needs exactly 2", m.Name, n)
+	case tier.Protect == Stripe && n < 2:
+		k.add(at, "%s has %d disks, and a stripe needs 2 or more", m.Name, n)
+	}
+	for _, d := range m.Disks {
+		if d.Data != "" && m.Disks[0].Data != "" && d.Data != m.Disks[0].Data {
+			k.add(at, "%s would keep one disk of the tier %s and erase another", m.Name, m.Tier)
+			break
 		}
 	}
 }
@@ -441,6 +669,37 @@ func (k *checker) disks() {
 					part[whole] = d.Path
 				}
 			}
+		}
+	}
+}
+
+func (k *checker) users() {
+	names, owners := map[string]bool{}, map[Count]string{}
+	for i, u := range k.Users {
+		at := place{"users", i}
+		if u.Name == "" {
+			k.add(at, "this user has no name")
+		} else if bad := badName(u.Name); bad != "" {
+			k.add(at, "%q can't be the name of a user: %s", u.Name, bad)
+		} else if len(u.Name) > longestUser {
+			k.add(at, "%s has more than %d characters", u.Name, longestUser)
+		} else if names[u.Name] {
+			k.add(at, "%s is already the name of a user", u.Name)
+		}
+		names[u.Name] = true
+
+		name := cmp.Or(u.Name, "this user")
+		if u.UID == 0 {
+			k.add(at, "%s has no uid", name)
+		} else if u.UID < firstUID || u.UID > lastUID {
+			k.add(at, "%s has the uid %d, and people have %d to %d", name, u.UID, firstUID, lastUID)
+		} else if other := owners[u.UID]; other != "" {
+			k.add(at, "%s has the uid %d, which belongs to %s", name, u.UID, other)
+		}
+		owners[u.UID] = name
+		if u.SSHKey != "" && !isPublicKey(u.SSHKey) {
+			// Without the value: it could be a private key.
+			k.add(at, "the ssh_key of %s is not a public key", name)
 		}
 	}
 }
