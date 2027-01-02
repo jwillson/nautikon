@@ -66,8 +66,8 @@ jobs:
           grep -F "(commit $(git rev-parse --short=12 HEAD))" version.txt
 
   machines:
-    # With real virtual machines: runs that are killed at any moment, a restart of the
-    # gateway, and a new one with the data of the old one.
+    # With real virtual machines: runs that are killed at any moment, power cuts, and new
+    # machines that go on where the old ones stopped.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

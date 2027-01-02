@@ -56,8 +56,8 @@ follows, and files on one workstation. nautikon is that procedure as one program
 **N13 is probably the largest piece.** Today the platform's files hold the reference's own values, and there is no
 written way to make them for another site. vibe-cluster is taking those values out.
 
-**What stays with a person:** the shares that unseal the keeper, the site's signing key, its one DNS rule, and the
-yes to every erased disk.
+**What stays with a person:** a copy of the folder of secrets, one `nautikon apply` after the keeper has restarted, the
+site's signing key, its one DNS rule, and the yes to every erased disk.
 
 **What nautikon leaves alone:** everything after Flux starts. From then on, git owns the platform.
 
@@ -167,21 +167,24 @@ Started on 2027-01-01. These are Claude's choices, to look at with the result.
 After each part, the run is killed at a random point and started again. CI does this with real virtual machines
 (`test/host.sh` and `TestRealMachines`).
 
-How the keeper (3c) will work. Designed and tried out by hand on 2027-01-02, and not built yet:
+How the keeper (3c) works:
 
 - **OpenBao 2.7.4 and ntfy 2.41.0 run as plain programs,** each pinned by its checksum. nautikon downloads them on the host,
   as it does with Ubuntu's image. OpenBao 2.7 no longer has the storage `file`, so it uses `pebbledb`.
 - **Everything that the keeper knows comes from the folder of secrets:** the key that opens the platform's store, the
   platform's token for it, the certificate, and the accounts of the alerts. So a lost keeper is made again without a backup.
-  Tried out: a store that was thrown away and made again still opens the platform's, also for OpenBao 2.5.5, which the release runs.
+  The keeper's own store is thrown away at every start and filled again with the same key, and still opens the platform's.
 - **There are no shares to keep.** They would protect nothing, because whoever has the folder can make the keeper again. The key
   is only in the keeper's memory. After the keeper restarts, a person runs `nautikon apply` once, and until then the platform's
-  store doesn't open if it restarts too. An alert says so.
+  store doesn't open if it restarts too. An alert says so. If only the program crashes, it comes back by itself.
 - **People read the alerts** at `https://<site>-keeper.<zone>` with a password from the folder. The gateway lets them through to
   that address and port.
-- **The watchdog is a part of nautikon** and runs on the gateway. It reports a cluster that is silent for 10 minutes, a keeper
-  that doesn't open stores, and a certificate that ends soon. If the site file names an address outside, it calls that every
-  minute while all is well. Only somebody outside can notice that the whole host is off.
+- **The watchdog is a part of nautikon** and runs on the gateway, or on the keeper if the site has no gateway. It reports a
+  cluster that is silent for 10 minutes, one that was never heard in its first day, a keeper that doesn't open stores, and a
+  certificate that ends soon. It tells people once a day until it is over, and then that it is over. If the site file names an
+  address outside, it calls that every minute while people can be told. Only somebody outside can notice that the whole host is off.
+- **It also brings the alerts of the storage and the management cluster to people.** Only the platform can do that by itself. In
+  the reference, nobody hears of them.
 
 What the release asks of nautikon in parts that are still to come:
 

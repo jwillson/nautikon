@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -10,11 +11,14 @@ import (
 	"strings"
 	"testing"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	program "github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/secrets"
+	"github.com/jwillson/nautikon/internal/watchdog"
 )
 
 // applyTo runs nautikon apply for the site of a host.
@@ -70,12 +74,13 @@ func TestApply(t *testing.T) {
 		}
 		return k
 	}
-	// libvirt's test driver only says that it starts the machine. This one is there.
-	m := remotetest.Gateway(t, key("login"), key("gateway"))
+	// libvirt's test driver only says that it starts the machines. These are there.
+	gateway, keeper := remotetest.Gateway(t, key("login"), key("gateway")), remotetest.Keeper(t, key("login"), key("keeper"))
 	system := w.System()
 	system.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if address != "192.0.2.1:22" {
-			t.Errorf("nautikon calls %s", address)
+		m, ok := map[string]*remotetest.Machine{"192.0.2.1:22": gateway, "192.0.2.12:22": keeper}[address]
+		if !ok {
+			return nil, errors.New("nautikon calls " + address)
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, m.Address.String())
 	}
@@ -87,6 +92,11 @@ func TestApply(t *testing.T) {
 	if err := program.Run(t.Context(), program.Cmd{Args: []string{"qemu-img", "create", "-q", "-f", "qcow2", image, "3G"}}); err != nil {
 		t.Fatal(err)
 	}
+	for _, d := range []host.Download{host.OpenBao, host.Ntfy} {
+		if err := os.Symlink(hosttest.Program(t, d), h.File(d)); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	app := App{Host: system, Program: remotetest.Program(t)}
 	stdout, stderr, code := applyTo(t, w, app, folder)
@@ -97,6 +107,8 @@ func TestApply(t *testing.T) {
 	const want = `missing  the network example: it is not there
 made     the network example
 ok       Ubuntu 26.04
+ok       OpenBao 2.7.4
+ok       ntfy 2.41.0
 missing  the machine example-gateway: it is not there
 made     the machine example-gateway
 ok       the start of example-gateway
@@ -112,23 +124,56 @@ missing  git on example-gateway: /etc/nautikon/keys/git is not there, or not as 
 made     git on example-gateway
 missing  images on example-gateway: /usr/local/bin/nautikon is not there, or not as it has to be
 made     images on example-gateway
+missing  watchdog on example-gateway: /etc/nautikon/watchdog.yaml is not there, or not as it has to be
+made     watchdog on example-gateway
+missing  the machine example-keeper: it is not there
+made     the machine example-keeper
+ok       the start of example-keeper
+missing  access on example-keeper: /etc/ssh/sshd_config.d/10-nautikon.conf is not there, or not as it has to be
+made     access on example-keeper
+missing  firewall on example-keeper: /etc/nautikon/firewall.nft is not there, or not as it has to be
+made     firewall on example-keeper
+missing  time on example-keeper: /etc/chrony/conf.d/nautikon.conf is not there, or not as it has to be
+made     time on example-keeper
+missing  unseal on example-keeper: /etc/nautikon/keeper.pem is not there, or not as it has to be
+made     unseal on example-keeper
+missing  alerts on example-keeper: /usr/local/bin/ntfy is not there, or not as it has to be
+made     alerts on example-keeper
 `
-	if !strings.HasPrefix(stdout, want) {
+	if stdout != want {
 		t.Errorf("got\n%s\nwant\n%s", stdout, want)
 	}
-	got, err := m.In(t.Context(), remotetest.Itself, "cat /etc/nautikon/keys/git")
-	if err != nil {
-		t.Fatal(err)
+	read := func(path string) string {
+		t.Helper()
+		got, err := gateway.In(t.Context(), remotetest.Itself, "cat "+path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
+	got := read("/etc/nautikon/keys/git")
 	// nautikon writes to the repository, and the clusters only read it.
 	for line, name := range map[string]string{"restrict ": "login", `restrict,command="git-upload-pack '/srv/git/gitops.git'" `: "storage"} {
 		if !strings.Contains(got, line+key(name).Public+"\n") {
 			t.Errorf("the key %s isn't there as %s:\n%s", name, line, got)
 		}
 	}
+	// The gateway's watchdog can tell people something on the keeper, and knows it from others.
+	accounts, err := secrets.ForAlerts(folder, w.Site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tls, err := secrets.ForKeeper(folder, w.Site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config watchdog.Config
+	if err := yaml.Load([]byte(read("/etc/nautikon/watchdog.yaml")), &config); err != nil || config.Token != accounts.Watchdog.Token || config.CA != string(tls.CA) {
+		t.Errorf("the watchdog knows %+v, %v", config, err)
+	}
 
 	stdout, stderr, code = applyTo(t, w, app, folder)
-	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 10 {
+	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 20 {
 		t.Errorf("the second time: %s\n%s", stdout, stderr)
 	}
 }

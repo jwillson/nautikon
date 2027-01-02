@@ -4,6 +4,7 @@ Description=Images from which the machines are installed
 Wants=network-online.target
 After=network-online.target nftables.service
 Requires=nftables.service
+StartLimitIntervalSec=0
 RequiresMountsFor=/srv
 
 [Service]

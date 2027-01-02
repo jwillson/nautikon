@@ -4,6 +4,7 @@ Description=DHCP and DNS for the site
 Wants=network-online.target
 After=network-online.target nftables.service
 Requires=nftables.service
+StartLimitIntervalSec=0
 
 [Service]
 # It goes into the background as soon as it works, and not before.

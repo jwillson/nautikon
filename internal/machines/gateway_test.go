@@ -9,6 +9,7 @@ import (
 
 	"github.com/jwillson/nautikon/internal/machines"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
+	"github.com/jwillson/nautikon/internal/repository"
 )
 
 // populate gives the machine behind the gateway its addresses, and everybody a web
@@ -51,7 +52,7 @@ func start(t *testing.T) (world, machines.Gateway) {
 func TestGateway(t *testing.T) {
 	w, g := start(t)
 	s := g.Site
-	all := []string{"access", "firewall", "dhcp and dns", "time", "git", "images"}
+	all := []string{"access", "firewall", "dhcp and dns", "time", "git", "images", "watchdog"}
 	w.want("made at first", w.setUp(g), all...)
 	w.want("made again", w.setUp(g))
 
@@ -211,6 +212,25 @@ find . -name '*.lock'`); got != "" {
 		}
 	})
 
+	t.Run("watchdog", func(t *testing.T) {
+		t.Parallel()
+		w := world{t, w.Machine}
+		url := repository.Variables(s)["SITE_ALERTS_URL"]
+		post := func(from string) string {
+			return w.in(remotetest.Behind, "curl --silent --output /dev/null --write-out '%{http_code}' --interface "+from+" --data '{}' "+url+"/heartbeat")
+		}
+		if got := post("192.0.2.65"); got != "200" {
+			t.Errorf("the platform gets %s", got)
+		}
+		if got := post("192.0.2.70"); got != "403" { // a service, and not a machine
+			t.Errorf("a stranger gets %s", got)
+		}
+		if got := w.in(remotetest.Behind, "curl --silent --fail "+url+"/"); !strings.Contains(got, "platform: heard ") || !strings.Contains(got, "storage: never heard\n") {
+			t.Errorf("people read\n%s", got)
+		}
+		w.fails(remotetest.Outside, "curl --silent --max-time 2 http://203.0.113.37:9095/", "")
+	})
+
 	t.Run("the admin", func(t *testing.T) {
 		t.Parallel()
 		w := world{t, w.Machine}
@@ -247,7 +267,9 @@ func TestChangesOfTheGateway(t *testing.T) {
 			{"systemctl stop nautikon-dnsmasq", "dhcp and dns"},
 			{"systemctl stop chrony", "time"},
 			{"systemctl stop nautikon-images", "images"},
-			{"rm -r /srv/git/gitops.git; mkdir /srv/git/new", "git"}, // and a run was killed while it made one
+			// The power went while nautikon made one.
+			{"rm -r /srv/git/gitops.git; mkdir -p /srv/git/new/objects /srv/git/new/refs; touch /srv/git/new/HEAD /srv/git/new/config", "git"},
+			{"systemctl stop nautikon-watchdog", "watchdog"},
 			{"userdel --remove admin", "access"},
 		} {
 			w.in(remotetest.Itself, test.broken)
@@ -293,7 +315,7 @@ func TestASiteWithARouterAndDNS(t *testing.T) {
 	w := world{t, remotetest.Gateway(t)}
 	s := example(t, "  # What the site has already", "  existing: {router: 192.0.2.3, dns: 192.0.2.4, time: 192.0.2.5, git: 'ssh://git@git.example.org/a'}\n  # What the site has already")
 	g := machines.Gateway{Site: s, DNS: []netip.Addr{netip.MustParseAddr("203.0.113.1")}, Program: remotetest.Program(t)}
-	w.want("made", w.setUp(g), "access", "firewall", "dhcp and dns", "time", "images")
+	w.want("made", w.setUp(g), "access", "firewall", "dhcp and dns", "time", "images", "watchdog")
 
 	got := w.in(remotetest.Behind, "dhcpcd --ipv4only --test --timeout 10 card || true") // it can crash when it ends
 	for _, want := range []string{"routers='192.0.2.3'", "domain_name_servers='192.0.2.4'", "ntp_servers='192.0.2.5'"} {

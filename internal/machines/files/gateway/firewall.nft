@@ -23,6 +23,9 @@ table inet nautikon {
 {{- if .Runs "images"}}
 		iifname "machines" tcp dport 8088 accept
 {{- end}}
+{{- if .Runs "watchdog"}}
+		iifname "machines" tcp dport 9095 accept
+{{- end}}
 	}
 
 	# What it passes on.

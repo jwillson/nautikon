@@ -63,6 +63,29 @@ func (w world) open(network, from string) []string {
 	return got
 }
 
+// people are somewhere outside. This is how curl gets to the keeper's web page from there.
+const people = "--cacert /etc/nautikon/keeper-ca.crt --resolve example-keeper.k8s.example.org:443:192.0.2.12 --interface 203.0.113.1 https://example-keeper.k8s.example.org"
+
+// notice is an alert as people get it.
+type notice struct {
+	Title, Message string
+	Priority       int
+}
+
+// read returns what the admin reads of the critical alerts.
+func (w world) read(k machines.Keeper) (all []notice) {
+	w.Helper()
+	login := "admin:" + k.Accounts.Admin.Password
+	for line := range strings.Lines(w.in(remotetest.Outside, "curl --silent --show-error --fail --user "+login+" "+people+"/house-critical/json?poll=1")) {
+		var n notice
+		if err := json.Unmarshal([]byte(line), &n); err != nil {
+			w.Fatal(err)
+		}
+		all = append(all, n)
+	}
+	return all
+}
+
 // store is the platform's OpenBao, with a secret in it. It opens with what the release
 // knows: the address, the CA, the name of the key and the token.
 func (w world) store(k machines.Keeper) (opens func() error) {
@@ -93,7 +116,11 @@ bao operator init -recovery-shares=1 -recovery-threshold=1 | awk '/Root Token/ {
 		w.Helper()
 		// A store that doesn't open ends, as its pod does.
 		out, err := w.In(w.Context(), remotetest.Behind, here+`systemctl restart platform 2>/dev/null || systemd-run --quiet --unit=platform --setenv=BAO_TOKEN=`+run.Quote(k.Unsealer.Token)+` nsenter --net=/run/netns/behind bao server -config=/platform/config.hcl
-until bao status >/dev/null 2>&1; do systemctl --quiet is-active platform || exit 1; sleep 0.2; done
+for i in {1..100}; do
+	if bao status >/dev/null 2>&1; then break; fi
+	systemctl --quiet is-active platform || exit 1
+	sleep 0.2
+done
 BAO_TOKEN=`+root+` bao kv get -field=b secret/a`)
 		if err == nil && strings.TrimSpace(out) != "c" {
 			err = fmt.Errorf("the secret is %q", out)
@@ -116,6 +143,41 @@ func TestKeeper(t *testing.T) {
 		w.want("the platform", w.open(remotetest.Behind, "192.0.2.65"), "443", "2586", "8200")
 		w.want("another machine", w.open(remotetest.Behind, "192.0.2.81"), "443", "2586")
 		w.want("people outside", w.open(remotetest.Outside, "203.0.113.1"), "443")
+	})
+
+	// Not in parallel: the next one lets the unsealer crash.
+	t.Run("the key is for nothing else", func(t *testing.T) {
+		w := world{t, w.Machine}
+		// ask returns the number of the answer.
+		ask := func(token, method, path, data string) string {
+			return w.in(remotetest.Behind, "curl --silent --output /dev/null --write-out '%{http_code}' --cacert /etc/nautikon/keeper-ca.crt --header 'X-Vault-Token: "+token+"' --request "+method+" --data "+run.Quote(data)+" "+values["SITE_UNSEAL_URL"]+"/v1/"+path)
+		}
+		const text = `{"plaintext": "bmF1dGlrb24="}`
+		if got := ask(k.Unsealer.Token, "POST", "transit/encrypt/blue", text); got != "200" {
+			t.Errorf("the platform gets %s", got)
+		}
+		if got := ask("stranger", "POST", "transit/encrypt/blue", text); got != "403" {
+			t.Errorf("a stranger gets %s", got)
+		}
+		if got := ask(k.Unsealer.Token, "POST", "auth/token/renew-self", "{}"); got != "200" { // it does this by itself
+			t.Errorf("the platform can't renew its token: %s", got)
+		}
+		for path, method := range map[string]string{
+			"transit/export/encryption-key/blue": "GET",
+			"transit/keys/blue":                  "GET",
+			"transit/keys/blue/config":           "POST",
+			"transit/encrypt/another":            "POST",
+			"sys/mounts":                         "GET",
+			"auth/token/create":                  "POST",
+		} {
+			if got := ask(k.Unsealer.Token, method, path, text); got != "403" {
+				t.Errorf("%s %s: got %s", method, path, got)
+			}
+		}
+		// Nobody can make himself its master.
+		if got := ask("", "POST", "sys/init", `{"secret_shares": 1, "secret_threshold": 1}`); got != "400" {
+			t.Errorf("a second init gets %s", got)
+		}
 	})
 
 	t.Run("the platform's store opens by itself", func(t *testing.T) {
@@ -155,38 +217,6 @@ for i in {1..100}; do systemctl --quiet is-active nautikon-unseal && exit; sleep
 		w.in(remotetest.Itself, `journalctl --unit=nautikon-unseal --no-pager _SYSTEMD_INVOCATION_ID="$(systemctl show -P InvocationID nautikon-unseal)" | grep '"path":"auth/token/revoke-self"' | grep '"policies":\["root"\]' >/dev/null`)
 	})
 
-	t.Run("the key is for nothing else", func(t *testing.T) {
-		t.Parallel()
-		w := world{t, w.Machine}
-		// ask returns the number of the answer.
-		ask := func(token, method, path, data string) string {
-			return w.in(remotetest.Behind, "curl --silent --output /dev/null --write-out '%{http_code}' --cacert /etc/nautikon/keeper-ca.crt --header 'X-Vault-Token: "+token+"' --request "+method+" --data "+run.Quote(data)+" "+values["SITE_UNSEAL_URL"]+"/v1/"+path)
-		}
-		const text = `{"plaintext": "bmF1dGlrb24="}`
-		if got := ask(k.Unsealer.Token, "POST", "transit/encrypt/blue", text); got != "200" {
-			t.Errorf("the platform gets %s", got)
-		}
-		if got := ask("stranger", "POST", "transit/encrypt/blue", text); got != "403" {
-			t.Errorf("a stranger gets %s", got)
-		}
-		for path, method := range map[string]string{
-			"transit/export/encryption-key/blue": "GET",
-			"transit/keys/blue":                  "GET",
-			"transit/keys/blue/config":           "POST",
-			"transit/encrypt/another":            "POST",
-			"sys/mounts":                         "GET",
-			"auth/token/create":                  "POST",
-		} {
-			if got := ask(k.Unsealer.Token, method, path, text); got != "403" {
-				t.Errorf("%s %s: got %s", method, path, got)
-			}
-		}
-		// Nobody can make himself its master.
-		if got := ask("", "POST", "sys/init", `{"secret_shares": 1, "secret_threshold": 1}`); got != "400" {
-			t.Errorf("a second init gets %s", got)
-		}
-	})
-
 	t.Run("alerts", func(t *testing.T) {
 		t.Parallel()
 		w := world{t, w.Machine}
@@ -222,44 +252,24 @@ for i in {1..100}; do systemctl --quiet is-active nautikon-unseal && exit; sleep
 		}
 		send(topic("critical"), "firing", 7)
 		send(topic("critical"), "resolved", 1)
-		// People read it, also outside.
-		const site = "https://example-keeper.k8s.example.org"
-		const people = "--cacert /etc/nautikon/keeper-ca.crt --resolve example-keeper.k8s.example.org:443:192.0.2.12 --interface 203.0.113.1 "
-		read := func() (all []struct {
-			Title, Message string
-			Priority       int
-		}) {
-			t.Helper()
-			for line := range strings.Lines(w.in(remotetest.Outside, "curl --silent --show-error --fail "+people+admin+site+"/house-critical/json?poll=1")) {
-				all = append(all, struct {
-					Title, Message string
-					Priority       int
-				}{})
-				if err := json.Unmarshal([]byte(line), &all[len(all)-1]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			return all
-		}
-		got := read()
+		got := w.read(k)
 		if len(got) != 2 {
 			t.Fatalf("there are %d messages: %v", len(got), got)
 		}
 		if got[0].Title != "[blue] CRITICAL: DiskFull (9)" || got[0].Priority != 4 {
 			t.Errorf("got %+v", got[0])
 		}
-		for _, want := range []string{"7 firing", "disk-0", "disk-4", "The disk is full", "Nothing fits any more.", "4 more"} {
-			if !strings.Contains(got[0].Message, want) {
-				t.Errorf("there is no %q in\n%s", want, got[0].Message)
-			}
+		want := ""
+		for i := range 5 {
+			want += fmt.Sprintf("DiskFull in storage, disk-%d\n  The disk is full\n  Nothing fits any more.\n", i)
 		}
-		if strings.Contains(got[0].Message, "disk-5") {
-			t.Errorf("it is too long:\n%s", got[0].Message)
+		if want += "and 4 more"; got[0].Message != want {
+			t.Errorf("got\n%s\nwant\n%s", got[0].Message, want)
 		}
 		if got[1].Title != "[blue] RESOLVED: DiskFull (3)" || got[1].Priority != 2 {
 			t.Errorf("got %+v", got[1])
 		}
-		if page := w.in(remotetest.Outside, "curl --silent --fail "+people+site+"/"); !strings.Contains(page, "<html") {
+		if page := w.in(remotetest.Outside, "curl --silent --fail "+people+"/"); !strings.Contains(page, "<html") {
 			t.Errorf("the web page is %q", page)
 		}
 
@@ -270,8 +280,8 @@ for i in {1..100}; do systemctl --quiet is-active nautikon-unseal && exit; sleep
 			{"the platform writes somewhere else", remotetest.Behind, bearer(k.Accounts.Platform) + "--data x " + values["SITE_NTFY_URL"] + "/other", "403"},
 			{"the admin writes", remotetest.Behind, admin + "--data x " + topic("critical"), "403"},
 			{"a stranger writes", remotetest.Behind, "--data x " + topic("critical"), "403"},
-			{"a stranger reads", remotetest.Outside, people + site + "/house-critical/json?poll=1", "403"},
-			{"somebody guesses", remotetest.Outside, people + "--user admin:wrong " + site + "/house-critical/json?poll=1", "401"},
+			{"a stranger reads", remotetest.Outside, people + "/house-critical/json?poll=1", "403"},
+			{"somebody guesses", remotetest.Outside, "--user admin:wrong " + people + "/house-critical/json?poll=1", "401"},
 		} {
 			if got := w.in(test.network, answer+test.options); got != test.want {
 				t.Errorf("%s: got %s, want %s", test.who, got, test.want)
@@ -280,7 +290,7 @@ for i in {1..100}; do systemctl --quiet is-active nautikon-unseal && exit; sleep
 
 		// The alerts of the last days are still there after a restart.
 		w.in(remotetest.Itself, "systemctl restart nautikon-alerts; for i in {1..50}; do curl --silent --output /dev/null http://192.0.2.12:2586/v1/health && exit; sleep 0.2; done; exit 1")
-		if got := read(); len(got) != 3 {
+		if got := w.read(k); len(got) != 3 {
 			t.Errorf("there are %d messages: %v", len(got), got)
 		}
 	})
@@ -343,16 +353,8 @@ func TestFailuresOfTheKeeper(t *testing.T) {
 	w, k, _ := startKeeper(t)
 	w.setUp(k)
 
-	// systemd gives up a program that ends again and again, unless it is told not to.
-	t.Run("it never gives up", func(t *testing.T) {
-		w := world{t, w.Machine}
-		w.in(remotetest.Itself, `for i in {1..8}; do
-	systemctl kill --signal=KILL nautikon-alerts
-	until systemctl --quiet is-active nautikon-alerts; do
-		sleep 0.1
-		if systemctl --quiet is-failed nautikon-alerts; then echo "it gave up after $i times"; exit 1; fi
-	done
-done`)
+	t.Run("it comes back", func(t *testing.T) {
+		world{t, w.Machine}.comesBack("nautikon-alerts")
 	})
 
 	t.Run("why it doesn't start", func(t *testing.T) {
@@ -372,4 +374,44 @@ rm /run/nautikon/unseal/key`)
 		w.in(remotetest.Itself, "systemctl stop squatter")
 		w.want("made then", w.setUp(k), "unseal")
 	})
+}
+
+// Then the keeper has the watchdog too.
+func TestASiteWithoutAGateway(t *testing.T) {
+	w, k, _ := startKeeper(t, "  gateway: 192.0.2.1  # router, dhcp, dns, time, git, images and watchdog, which notices when alerts stop\n",
+		"  existing: {router: 192.0.2.1, dhcp: 192.0.2.3, dns: 192.0.2.4, time: 192.0.2.5, git: 'ssh://git@git.example.org/a', images: 'http://images.example.org'}\n")
+	w.want("made", w.setUp(k), "access", "firewall", "time", "unseal", "alerts", "watchdog")
+	w.want("made again", w.setUp(k))
+	w.want("the host", w.open(remotetest.Host, "192.0.2.2"), "22", "443", "2586", "9095")
+	w.want("the site's router", w.open(remotetest.Outside, "192.0.2.1"), "443", "2586", "9095")
+	w.want("people outside", w.open(remotetest.Outside, "203.0.113.1"), "443")
+	if got := w.in(remotetest.Itself, "chronyc -n sources"); !strings.Contains(got, "192.0.2.5 ") {
+		t.Errorf("its time comes from\n%s", got)
+	}
+
+	// The storage cluster can't tell people by itself, and this is how they hear of it.
+	url := repository.Variables(k.Site)["SITE_ALERTS_URL"]
+	send := func(path, text string) {
+		t.Helper()
+		w.in(remotetest.Behind, "curl --silent --show-error --fail --interface 192.0.2.81 --data "+run.Quote(text)+" "+url+path)
+	}
+	send("/alert", `{"status": "firing", "alerts": [{"status": "firing", "labels": {"alertname": "MirrorBroken", "severity": "critical", "node": "storage-0"}, "annotations": {"summary": "Größer als gedacht"}}]}`)
+	if got := w.read(k); len(got) != 1 || got[0] != (notice{"[storage] CRITICAL: MirrorBroken", "MirrorBroken, storage-0\n  Größer als gedacht", 4}) {
+		t.Errorf("people read %+v", got)
+	}
+
+	// It sees the keeper's other half, and remembers what it heard.
+	send("/heartbeat", "{}")
+	page := func() string {
+		t.Helper()
+		return w.in(remotetest.Behind, "for i in {1..50}; do curl --silent --fail "+url+"/ && exit; sleep 0.2; done; exit 1")
+	}
+	if got := page(); !strings.Contains(got, "storage: heard ") || strings.Contains(got, "[") {
+		t.Errorf("people read\n%s", got)
+	}
+	w.in(remotetest.Itself, "systemctl stop nautikon-unseal; systemctl restart nautikon-watchdog")
+	if got := page(); !strings.Contains(got, "storage: heard ") || !strings.Contains(got, "[keeper] opens no stores") {
+		t.Errorf("people read\n%s", got)
+	}
+	w.comesBack("nautikon-watchdog")
 }

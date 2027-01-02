@@ -9,9 +9,6 @@ import (
 	"github.com/jwillson/nautikon/internal/site"
 )
 
-// alert is how ntfy shows an alert. It is a template for ntfy, and not for nautikon.
-const alert = "files/alert.yml"
-
 // Keeper is a keeper with everything that it needs to know.
 type Keeper struct {
 	*site.Site
@@ -33,8 +30,14 @@ func (k Keeper) Services() []service.Service {
 	if k.Runs("alerts") {
 		all = append(all, k.alerts(file))
 	}
+	if k.Guards() {
+		all = append(all, guard(k.Site, file, k.Program, k.Accounts.Watchdog.Token, k.TLS.CA))
+	}
 	return all
 }
+
+// Guards says whether the keeper has the watchdog, because there is no gateway.
+func (k Keeper) Guards() bool { return k.Runs("watchdog") && !k.Site.Services.Gateway.IsValid() }
 
 // Key is the name of the key for the platform's store.
 func (k Keeper) Key() string { return k.InOrder()[2].DisplayName() }
@@ -86,16 +89,16 @@ func (k Keeper) alerts(file maker) service.Service {
 	config := file("/etc/nautikon/alerts.yml")
 	config.Mode = 0o600
 	all := append(k.identity(), service.File{Path: "/usr/local/bin/ntfy", Mode: 0o755, From: k.Ntfy}, config, file("/etc/systemd/system/nautikon-alerts.service"))
-	text, err := files.ReadFile(alert)
+	text, err := files.ReadFile("files/alert.yml")
 	if err != nil {
 		panic(err) // it is a part of this program
 	}
-	for _, c := range k.InOrder() {
-		all = append(all, service.File{
-			Path: "/etc/nautikon/alerts/" + k.AlertsPrefix() + "-am-" + c.DisplayName() + ".yml",
-			Data: []byte(strings.ReplaceAll(string(text), "CLUSTER", c.DisplayName())),
-		})
-	}
+	// The watchdog writes the alerts of the other clusters.
+	platform := k.InOrder()[2].DisplayName()
+	all = append(all, service.File{
+		Path: "/etc/nautikon/alerts/" + k.AlertsPrefix() + "-am-" + platform + ".yml",
+		Data: []byte(strings.ReplaceAll(string(text), "CLUSTER", platform)),
+	})
 	name := k.Keeper().Name + "." + k.Zone
 	return service.Service{
 		Name:  "alerts",

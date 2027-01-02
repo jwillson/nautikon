@@ -9,18 +9,17 @@ title: >-
 priority: >-
   {{- if eq .status "resolved" }}2{{ else if eq (.commonLabels.severity | default "") "critical" }}4{{ else }}3{{ end }}
 message: |-
-  {{- $firing := 0 }}{{ range .alerts }}{{ if eq .status "firing" }}{{ $firing = add1 $firing }}{{ end }}{{ end -}}
-  {{- $more := add (sub (len .alerts) 5 | max 0) (.truncatedAlerts | default 0) -}}
-  {{ $firing }} firing, {{ sub (len .alerts) $firing }} resolved
-  {{- range $i, $a := .alerts }}{{ if lt $i 5 }}
-  {{ if eq $a.status "resolved" }}✓{{ else }}●{{ end }} {{ $a.labels.alertname | trunc 80 }}
+  {{- range $i, $a := .alerts }}{{ if lt $i 5 }}{{ if $i }}
+  {{ end }}{{ $a.labels.alertname | trunc 80 }}
   {{- with $a.labels.namespace }} in {{ . | trunc 40 }}{{ end }}
   {{- with ($a.labels.instance | default $a.labels.pod | default $a.labels.node) }}, {{ . | trunc 60 }}{{ end }}
+  {{- if ne $a.status $.status }} ({{ $a.status }}){{ end }}
   {{- with $a.annotations.summary }}
-    {{ . | trunc 160 }}{{ end }}
+    {{ . | replace "\n" " " | trunc 200 }}{{ end }}
   {{- with $a.annotations.description }}
-    {{ . | replace "\n" " " | trunc 240 }}{{ end }}
+    {{ . | replace "\n" " " | trunc 200 }}{{ end }}
   {{- end }}{{ end }}
+  {{- $more := add (sub (len .alerts) 5 | max 0) (.truncatedAlerts | default 0) -}}
   {{- if gt $more 0 }}
-  … and {{ $more }} more
+  and {{ $more }} more
   {{- end }}

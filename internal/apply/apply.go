@@ -25,47 +25,81 @@ type Site struct {
 	*site.Site
 	Host    *host.Host
 	Secrets string      // the folder that nautikon secrets made
-	Program string      // the path of nautikon itself, for the gateway
+	Program string      // the path of nautikon itself, for the machines
 	Dial    remote.Dial // nil means over the network
 }
 
 // Steps returns everything that the site needs, one after the other.
 func (s Site) Steps() ([]steps.Step, error) {
 	all := []steps.Step{s.Host.Network()}
-	if !s.Services.Gateway.IsValid() {
+	if len(s.ServiceMachines()) == 0 {
 		return all, nil
 	}
-	more, err := s.gateway()
-	return append(all, more...), err
-}
-
-func (s Site) gateway() ([]steps.Step, error) {
 	keys := map[string]secrets.SSHKey{}
-	for _, name := range []string{"login", "gateway", "management", "storage", "platform"} {
+	for _, name := range []string{"login", "gateway", "keeper", "management", "storage", "platform"} {
 		key, err := secrets.SSH(s.Secrets, s.Name, name)
 		if err != nil {
 			return nil, err
 		}
 		keys[name] = key
 	}
-	m := s.Gateway()
-	on := remote.Machine{
-		Name: m.Name, Address: netip.AddrPortFrom(m.Address.Addr, 22), User: "nautikon",
-		Login: keys["login"], HostKey: keys["gateway"].PublicKey(), Dial: s.Dial,
-	}
-	all := []steps.Step{
-		s.Host.Download(host.Ubuntu),
-		s.Host.Machine(m, host.Ubuntu, host.Keys{Login: keys["login"], Machine: keys["gateway"]}),
-		started(on.Name, true, on.Run),
-	}
-	for _, service := range (machines.Gateway{
+	gateway := machines.Gateway{
 		Site: s.Site, DNS: s.Host.DNS(), Program: s.Program,
 		Writers: []string{keys["login"].Public},
 		Readers: []string{keys["management"].Public, keys["storage"].Public, keys["platform"].Public},
-	}).Services() {
-		all = append(all, step(service, on))
+	}
+	keeper, err := s.keeper()
+	if err != nil {
+		return nil, err
+	}
+	gateway.Token, gateway.CA = keeper.Accounts.Watchdog.Token, keeper.TLS.CA
+
+	// What comes from the internet comes first.
+	all = append(all, s.Host.Download(host.Ubuntu))
+	if s.Runs("unseal") {
+		all = append(all, s.Host.Download(host.OpenBao))
+	}
+	if s.Runs("alerts") {
+		all = append(all, s.Host.Download(host.Ntfy))
+	}
+	if s.Services.Gateway.IsValid() {
+		all = append(all, s.machine(s.Gateway(), keys["login"], keys["gateway"], gateway.Services())...)
+	}
+	if s.Services.Keeper.IsValid() {
+		all = append(all, s.machine(s.Keeper(), keys["login"], keys["keeper"], keeper.Services())...)
 	}
 	return all, nil
+}
+
+// keeper returns what the keeper does and knows. Without one, it knows at most how to tell
+// people something, on a server of the site's own.
+func (s Site) keeper() (k machines.Keeper, err error) {
+	k = machines.Keeper{Site: s.Site, OpenBao: s.Host.File(host.OpenBao), Ntfy: s.Host.File(host.Ntfy), Program: s.Program}
+	if k.Accounts, err = secrets.ForAlerts(s.Secrets, s.Site); err != nil {
+		return k, err
+	}
+	if s.Runs("unseal") {
+		if k.Unsealer, err = secrets.ForUnsealing(s.Secrets, s.Name); err != nil {
+			return k, err
+		}
+	}
+	if s.Services.Keeper.IsValid() {
+		k.TLS, err = secrets.ForKeeper(s.Secrets, s.Site)
+	}
+	return k, err
+}
+
+// machine returns the steps that make one of the machines for the site's services.
+func (s Site) machine(m site.Machine, login, itsOwn secrets.SSHKey, services []service.Service) []steps.Step {
+	on := remote.Machine{
+		Name: m.Name, Address: netip.AddrPortFrom(m.Address.Addr, 22), User: "nautikon",
+		Login: login, HostKey: itsOwn.PublicKey(), Dial: s.Dial,
+	}
+	all := []steps.Step{s.Host.Machine(m, host.Ubuntu, host.Keys{Login: login, Machine: itsOwn}), started(on.Name, m.DataDiskGiB > 0, on.Run)}
+	for _, service := range services {
+		all = append(all, step(service, on))
+	}
+	return all
 }
 
 // step is the step that sets a service up.

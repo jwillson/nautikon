@@ -18,6 +18,9 @@ table inet nautikon {
 		# For people, wherever they are.
 		tcp dport 443 accept
 {{- end}}
+{{- if .Guards}}
+		ip saddr {{.Network.Machines}} tcp dport 9095 accept
+{{- end}}
 	}
 
 	# It passes nothing on.

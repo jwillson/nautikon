@@ -9,8 +9,11 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/service"
+	"github.com/jwillson/nautikon/internal/settings"
 	"github.com/jwillson/nautikon/internal/site"
+	"github.com/jwillson/nautikon/internal/watchdog"
 )
 
 //go:embed files
@@ -83,6 +86,41 @@ func clock(file maker) service.Service {
 		Start:    restart("chrony"),
 		Check:    active("chrony"),
 	}
+}
+
+// guard notices when a cluster is silent, and looks at the keeper. Either machine can do it.
+func guard(s *site.Site, file maker, program, token string, ca []byte) service.Service {
+	address := s.URL("watchdog")
+	config := watchdog.Config{
+		Listen: strings.TrimPrefix(address, "http://"),
+		Alerts: s.URL("alerts"), Prefix: s.AlertsPrefix(), Token: token,
+		Heartbeat: s.Services.Heartbeat,
+	}
+	if s.Runs("unseal") {
+		config.Unsealer, config.CA = s.URL("unseal"), string(ca)
+	}
+	for _, c := range s.InOrder() {
+		cluster := watchdog.Cluster{Name: c.DisplayName(), Tells: c.Cluster == &s.Clusters.Platform}
+		for _, m := range c.Machines {
+			cluster.Machines = append(cluster.Machines, m.Address.String())
+		}
+		config.Clusters = append(config.Clusters, cluster)
+	}
+	return service.Service{
+		Name: "watchdog",
+		Files: []service.File{
+			nautikon(program),
+			{Path: "/etc/nautikon/watchdog.yaml", Mode: 0o600, Data: settings.Text(config)},
+			file("/etc/systemd/system/nautikon-watchdog.service"),
+		},
+		Start: restart("nautikon-watchdog"),
+		Check: active("nautikon-watchdog") + "\ncurl --silent --show-error --fail --max-time 5 --output /dev/null " + run.Quote(address+"/"),
+	}
+}
+
+// nautikon is the program itself.
+func nautikon(path string) service.File {
+	return service.File{Path: "/usr/local/bin/nautikon", Mode: 0o755, From: path}
 }
 
 func lines(all []string) []byte { return []byte(strings.Join(all, "\n") + "\n") }

@@ -142,13 +142,14 @@ func TestDownload(t *testing.T) {
 	}
 }
 
-// archive is what a project publishes: its program, and a few things around it.
+// archive is what a project publishes: its program, and a few things around it, such as a
+// folder with the same name.
 func archive(t *testing.T) []byte {
 	t.Helper()
 	var data bytes.Buffer
 	zipped := gzip.NewWriter(&data)
 	files := tar.NewWriter(zipped)
-	for _, f := range [][2]string{{"tool_1.0/README.md", "about the tool"}, {"tool_1.0/etc/tool.conf", "x"}, {"tool_1.0/tool", "the tool"}, {"tool_1.0/LICENSE", "free"}} {
+	for _, f := range [][2]string{{"tool/", ""}, {"tool/README.md", "about the tool"}, {"tool/etc/not-the-tool", "x"}, {"tool/tool", "the tool"}, {"tool/LICENSE", "free"}} {
 		if err := files.WriteHeader(&tar.Header{Name: f[0], Mode: 0o755, Size: int64(len(f[1]))}); err != nil {
 			t.Fatal(err)
 		}

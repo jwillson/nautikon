@@ -93,6 +93,16 @@ func (w world) setUp(m interface{ Services() []service.Service }, only ...string
 	return made
 }
 
+// comesBack checks that systemd starts a program again after a crash. It also gives up one
+// that it has started often, unless it is told not to.
+func (w world) comesBack(unit string) {
+	w.Helper()
+	w.in(remotetest.Itself, `for i in {1..8}; do systemctl restart `+unit+`; done
+systemctl kill --signal=KILL `+unit+`
+sleep 1
+for i in {1..50}; do systemctl --quiet is-active `+unit+` && exit; sleep 0.2; done; exit 1`)
+}
+
 // reach says which web addresses answer in a network.
 func (w world) reach(network string, addresses ...string) []string {
 	w.Helper()

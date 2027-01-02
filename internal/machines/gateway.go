@@ -19,7 +19,9 @@ type Gateway struct {
 	DNS     []netip.Addr // the servers that it asks
 	Writers []string     // public ssh keys that may change the git repository, beside the admin's
 	Readers []string     // those that may only read it
-	Program string       // the path of nautikon itself, which serves the images
+	Program string       // the path of nautikon itself
+	Token   string       // with which the watchdog sends alerts
+	CA      []byte       // who signed the keeper's certificate
 }
 
 // Services returns what the gateway does, in the order in which it learns it. The
@@ -43,10 +45,13 @@ func (g Gateway) Services() []service.Service {
 	if g.Runs("images") {
 		all = append(all, service.Service{
 			Name:  "images",
-			Files: []service.File{{Path: "/usr/local/bin/nautikon", Mode: 0o755, From: g.Program}, file("/etc/systemd/system/nautikon-images.service")},
+			Files: []service.File{nautikon(g.Program), file("/etc/systemd/system/nautikon-images.service")},
 			Start: "mkdir -p /srv/images\n" + restart("nautikon-images"),
 			Check: active("nautikon-images") + "\ncurl --silent --show-error --fail --max-time 5 --output /dev/null " + run.Quote(g.URL("images")+"/"),
 		})
+	}
+	if g.Runs("watchdog") {
+		all = append(all, guard(g.Site, file, g.Program, g.Token, g.CA))
 	}
 	return all
 }

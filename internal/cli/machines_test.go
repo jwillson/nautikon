@@ -8,7 +8,6 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +17,8 @@ import (
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	program "github.com/jwillson/nautikon/internal/run"
+	"github.com/jwillson/nautikon/internal/secrets"
+	"github.com/jwillson/nautikon/internal/site"
 )
 
 // TestMain makes this program nautikon itself when TestRealMachines starts it, which wants
@@ -54,6 +55,9 @@ type realHost struct {
 	folder, program string
 }
 
+// The machines that nautikon makes there, with their addresses.
+var realMachines = map[string]string{"small-gateway": "192.0.2.1", "small-keeper": "192.0.2.12"}
+
 // run runs a program, and returns what it prints.
 func (h realHost) run(args ...string) (string, error) {
 	var out strings.Builder
@@ -80,50 +84,137 @@ func (h realHost) nautikon(command string, more ...string) []string {
 
 func (h realHost) apply() []string { return h.nautikon("apply", "--secrets", h.folder+"/secrets") }
 
-// cut turns the gateway off, as a power cut does.
-func (h realHost) cut() {
+func (h realHost) virsh(args ...string) {
 	h.Helper()
-	h.must("virsh", "--connect", "qemu:///system", "destroy", "small-gateway")
+	h.must(append([]string{"virsh", "--connect", "qemu:///system"}, args...)...)
 }
 
-// look shows how the gateway is doing, for somebody who wants to know why the test failed.
+// look shows how the machines are doing, for somebody who wants to know why the test failed.
 func (h realHost) look() {
-	out, err := h.run("ssh", "-i", h.folder+"/admin", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
-		"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "admin@192.0.2.1", "sudo bash -c "+program.Quote(`findmnt /srv
+	for name, address := range realMachines {
+		out, err := h.run("ssh", "-i", h.folder+"/admin", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
+			"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "admin@"+address, "sudo bash -c "+program.Quote(`findmnt /srv
 ls -l /srv/git/gitops.git
 echo; echo "Files without content:"
 find /etc /srv /usr/local /var/lib/nautikon -xdev -type f -empty -mmin -60
 echo; echo "Warnings:"
-journalctl --boot --priority=warning --no-pager --lines=30`))
-	h.Logf("the gateway: %v\n%s", err, out)
+journalctl --boot --priority=warning --no-pager --lines=30
+echo; echo "nautikon's services:"
+systemctl --no-pager --lines=0 status 'nautikon-*'
+journalctl --boot --unit='nautikon-*' --no-pager --lines=60 | grep -v '{"auth"'`))
+		h.Logf("%s: %v\n%s", name, err, out)
+	}
 }
 
-// behind runs a script in the network behind the gateway.
-func (h realHost) behind(script string) string {
+// The networks of the test: behind the gateway, where the site's machines are, and
+// outside, where people are.
+const (
+	behind = "behind"
+	people = "people"
+)
+
+// in runs a script in one of the networks.
+func (h realHost) in(network, script string) string {
 	h.Helper()
-	return strings.TrimSpace(h.must("sudo", "ip", "netns", "exec", "behind", "bash", "-euo", "pipefail", "-c", script))
+	return strings.TrimSpace(h.must("sudo", "ip", "netns", "exec", network, "bash", "-euo", "pipefail", "-c", script))
 }
 
 // works uses everything that the gateway does, as one of the site's machines would.
 func (h realHost) works(commits string) {
 	h.Helper()
-	h.behind("ip address flush dev card; dhcpcd --ipv4only --oneshot --noarp --nohook=resolv.conf --timeout 30 card")
-	address := strings.Split(h.behind("ip -4 -o address show dev card | awk '{print $4}'"), "/")[0]
+	h.in(behind, "ip address flush dev card; dhcpcd --ipv4only --oneshot --noarp --nohook=resolv.conf --timeout 30 card")
+	address := strings.Split(h.in(behind, "ip -4 -o address show dev card | awk '{print $4}'"), "/")[0]
 	if ip, err := netip.ParseAddr(address); err != nil || ip.Less(netip.MustParseAddr("192.0.2.150")) || netip.MustParseAddr("192.0.2.200").Less(ip) {
 		h.Errorf("DHCP gave the address %q", address)
 	}
-	if got := h.behind("dig +short storage-object-0.k8s.example.org"); got != "192.0.2.90" {
+	if got := h.in(behind, "dig +short storage-object-0.k8s.example.org"); got != "192.0.2.90" {
 		h.Errorf("DNS says %q", got)
 	}
-	h.behind("chronyd -Q -t 20 'server 192.0.2.1 iburst'")
-	h.behind("curl --silent --show-error --fail --output /dev/null http://192.0.2.1:8088/")
-	h.behind("curl --silent --show-error --fail --output /dev/null https://cloud-images.ubuntu.com/") // the rest of the world
+	h.in(behind, "chronyd -Q -t 20 'server 192.0.2.1 iburst'")
+	h.in(behind, "curl --silent --show-error --fail --output /dev/null http://192.0.2.1:8088/")
+	h.in(behind, "curl --silent --show-error --fail --output /dev/null https://cloud-images.ubuntu.com/") // the rest of the world
 	git := "export GIT_SSH_COMMAND='ssh -i " + h.folder + "/admin -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'\n" +
 		"export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x\n" +
 		"rm -rf /tmp/gitops; git clone --quiet ssh://git@192.0.2.1/srv/git/gitops.git /tmp/gitops 2>/tmp/clone || { cat /tmp/clone; exit 1; }; cd /tmp/gitops\n"
-	if got := h.behind(git + "{ git log --format=%s --reverse 2>/dev/null || true; } | xargs; git commit --quiet --allow-empty -m another; git push --quiet origin HEAD:main"); got != commits {
+	if got := h.in(behind, git+"{ git log --format=%s --reverse 2>/dev/null || true; } | xargs; git commit --quiet --allow-empty -m another; git push --quiet origin HEAD:main"); got != commits {
 		h.Errorf("git has the commits %q, want %q", got, commits)
 	}
+}
+
+// tells sends an alert as the platform does. People read it outside, by the keeper's name.
+func (h realHost) tells(text string) {
+	h.Helper()
+	s, err := site.Read(h.folder + "/site.yaml")
+	if err != nil {
+		h.Fatal(err)
+	}
+	accounts, err := secrets.ForAlerts(h.folder+"/secrets", s)
+	if err != nil {
+		h.Fatal(err)
+	}
+	// The keeper can still be starting.
+	h.in(behind, "curl --silent --show-error --fail --retry 90 --retry-delay 1 --retry-all-errors --connect-timeout 2 --output /dev/null "+
+		"--header 'Authorization: Bearer "+accounts.Platform.Token+"' --data "+program.Quote(text)+" http://192.0.2.12:2586/small-critical")
+	login := "admin:" + accounts.Admin.Password
+	got := h.in(people, "curl --silent --show-error --fail --user "+login+" --cacert "+h.folder+"/secrets/site/platform/unsealer-ca.crt "+
+		"'https://small-keeper.k8s.example.org/small-critical/json?poll=1'")
+	if !strings.Contains(got, `"message":"`+text+`"`) {
+		h.Errorf("people read\n%s", got)
+	}
+}
+
+// opens starts the platform's store, and says whether it opens by itself. The store is the
+// same each time.
+func (h realHost) opens() bool {
+	h.Helper()
+	unsealer, err := secrets.ForUnsealing(h.folder+"/secrets", "small")
+	if err != nil {
+		h.Fatal(err)
+	}
+	out := h.in(behind, `ip address flush dev card; ip address add 192.0.2.61/24 dev card # a machine of the platform
+mkdir -p /tmp/store; cd /tmp/store
+install /srv/nautikon/base/*.bao bao
+cat >config.hcl <<'END'
+storage "pebbledb" {
+  path = "/tmp/store/data"
+}
+listener "tcp" {
+  address = "127.0.0.1:8200"
+  tls_disable = true
+}
+seal "transit" {
+  address = "https://192.0.2.12:8200"
+  mount_path = "transit/"
+  key_name = "platform"
+  tls_ca_cert = "`+h.folder+`/secrets/site/platform/unsealer-ca.crt"
+}
+END
+export BAO_ADDR=http://127.0.0.1:8200
+BAO_TOKEN=`+program.Quote(unsealer.Token)+` ./bao server -config=config.hcl >log 2>&1 &
+server=$!
+for i in {1..150}; do
+	status=0
+	./bao status >/dev/null 2>&1 || status=$?
+	if [ $status = 0 ]; then echo "it opens"; break; fi
+	if ! kill -0 $server 2>/dev/null; then tail -n 5 log; break; fi
+	if [ $status = 2 ] && ! [ -e made ]; then ./bao operator init -recovery-shares=1 -recovery-threshold=1 >made; fi
+	sleep 0.2
+done
+kill $server 2>/dev/null || true
+wait $server || true`)
+	h.Logf("the platform's store: %s", out)
+	return out == "it opens"
+}
+
+// watchdog waits until the watchdog knows something, or doesn't know it any more. It looks
+// at everything once a minute.
+func (h realHost) watchdog(knows bool, what string) {
+	h.Helper()
+	not := ""
+	if !knows {
+		not = "! "
+	}
+	h.in(behind, "for i in {1..120}; do page=$(curl --silent --show-error --fail http://192.0.2.1:9095/); if "+not+"grep --quiet --fixed-strings "+program.Quote(what)+` <<<"$page"; then exit; fi; sleep 1; done; echo "the watchdog says: $page"; exit 1`)
 }
 
 // TestRealMachines builds the site of test/site.yaml with real virtual machines. This needs a
@@ -156,7 +247,7 @@ func TestRealMachines(t *testing.T) {
 	}()
 
 	// Nobody knows when the power goes.
-	for range 6 {
+	for range 8 {
 		after := fmt.Sprintf("%.1f", 1+rand.Float64()*40)
 		out, err := h.run(append([]string{"timeout", "--signal=KILL", after}, h.apply()...)...)
 		t.Logf("killed after %s seconds:\n%s", after, out)
@@ -164,10 +255,18 @@ func TestRealMachines(t *testing.T) {
 		if exit, ok := errors.AsType[*program.ExitError](err); err != nil && (!ok || !slices.Contains([]int{124, 137, -1}, exit.Code)) {
 			t.Fatal(err)
 		}
-		if strings.Contains(out, "access on small-gateway") { // so its first start is over
-			// By then the disk has the names of new files, but not yet what is in them.
+		var started []string // those whose first start is over
+		for name := range realMachines {
+			if strings.Contains(out, "access on "+name) {
+				started = append(started, name)
+			}
+		}
+		if len(started) > 0 {
+			// By then a disk has the names of new files, but not yet what is in them.
 			time.Sleep(time.Duration(5+rand.IntN(8)) * time.Second)
-			h.cut()
+		}
+		for _, name := range started {
+			h.virsh("destroy", name)
 		}
 	}
 	t.Logf("the run that may finish:\n%s", h.must(h.apply()...))
@@ -180,30 +279,63 @@ func TestRealMachines(t *testing.T) {
 	nothing()
 
 	h.must("bash", "-euc", `
-bridge=$(virsh --connect qemu:///system net-info small | sed -n 's/^Bridge: *//p')
-sudo ip netns add behind
-sudo ip link add behind type veth peer name card netns behind
-sudo ip link set behind up master "$bridge"
-sudo ip -n behind link set lo up
-sudo ip -n behind link set card up
-sudo mkdir -p /etc/netns/behind
-echo nameserver 192.0.2.1 | sudo tee /etc/netns/behind/resolv.conf >/dev/null`)
+add() { # network, bridge, DNS server
+	sudo ip netns add "$1"
+	sudo ip link add "$1" type veth peer name card netns "$1"
+	sudo ip link set "$1" up master "$2"
+	sudo ip -n "$1" link set lo up
+	sudo ip -n "$1" link set card up
+	sudo mkdir -p "/etc/netns/$1"
+	echo "nameserver $3" | sudo tee "/etc/netns/$1/resolv.conf" >/dev/null
+}
+add behind "$(virsh --connect qemu:///system net-info small | sed -n 's/^Bridge: *//p')" 192.0.2.1
+add people outside 203.0.113.37
+sudo ip -n people address add 203.0.113.50/24 dev card
+sudo ip -n people route add 192.0.2.0/24 via 203.0.113.37`)
 	h.works("")
+	h.tells("one")
+	if !h.opens() {
+		t.Error("the platform's store doesn't open by itself")
+	}
+	h.watchdog(false, "[keeper]")
 
-	// It does all of it again after a power cut, without nautikon.
-	h.cut()
-	h.must("virsh", "--connect", "qemu:///system", "start", "small-gateway")
-	h.behind("for i in {1..180}; do dig +time=1 +tries=1 @192.0.2.1 k8s.example.org >/dev/null && curl --silent --max-time 1 --output /dev/null http://192.0.2.1:8088/ && exit; sleep 1; done; echo 'nobody answers'; exit 1")
+	// The gateway does all of it again after a power cut, without nautikon.
+	h.virsh("destroy", "small-gateway")
+	h.virsh("start", "small-gateway")
+	h.in(behind, "for i in {1..180}; do dig +time=1 +tries=1 @192.0.2.1 k8s.example.org >/dev/null && curl --silent --max-time 1 --output /dev/null http://192.0.2.1:8088/ && exit; sleep 1; done; echo 'nobody answers'; exit 1")
 	h.works("another")
 	nothing()
 
-	// A new machine finds the old one's data.
-	h.cut()
-	h.must("virsh", "--connect", "qemu:///system", "undefine", "small-gateway", "--nvram")
-	if err := os.Remove(filepath.Join("/srv/nautikon/machines/small-gateway/system.qcow2")); err != nil {
-		t.Fatal(err)
+	// The keeper brings alerts again, but has lost its key. The watchdog notices it, and
+	// nautikon brings it back.
+	h.virsh("destroy", "small-keeper")
+	h.virsh("start", "small-keeper")
+	h.tells("two")
+	if h.opens() {
+		t.Error("the platform's store opens without the key")
 	}
-	t.Logf("a new machine:\n%s", h.must(h.apply()...))
+	h.watchdog(true, "[keeper] opens no stores")
+	if out := h.must(h.apply()...); strings.Count(out, "missing") != 1 || !strings.Contains(out, "made     unseal on small-keeper") {
+		t.Errorf("after the keeper's restart:\n%s", out)
+	}
+	if !h.opens() {
+		t.Error("the platform's store doesn't open any more")
+	}
+	h.watchdog(false, "[keeper]")
+
+	// A new gateway finds the old one's data. A new keeper needs only the folder of secrets.
+	for name := range realMachines {
+		h.virsh("destroy", name)
+		h.virsh("undefine", name, "--nvram")
+		if err := os.Remove("/srv/nautikon/machines/" + name + "/system.qcow2"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("new machines:\n%s", h.must(h.apply()...))
 	h.works("another another")
+	h.tells("three")
+	if !h.opens() {
+		t.Error("a new keeper doesn't open the platform's store")
+	}
 	nothing()
 }
