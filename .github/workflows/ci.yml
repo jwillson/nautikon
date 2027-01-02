@@ -100,6 +100,25 @@ jobs:
           NAUTIKON_TEST_CLUSTER: 'yes'
         run: go test -v -timeout 20m -run TestRealCluster ./internal/cluster
 
+  controllers:
+    # With the real controllers of Cluster API and Tinkerbell, which run as programs here. The
+    # test plays the machines.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: the programs that the test needs
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libvirt-clients
+          test/sops.sh
+      - name: test
+        env:
+          NAUTIKON_TEST_CONTROLLERS: 'yes'
+        run: go test -v -timeout 10m -run TestRealControllers ./internal/install
+
   vulnerabilities:
     # Known security holes in what the program uses. Weekly, because new ones
     # are found without any change here.
@@ -117,7 +136,7 @@ jobs:
   report:
     # Nobody watches the weekly run, so a failure opens an issue.
     if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    needs: [go, machines, cluster, vulnerabilities]
+    needs: [go, machines, cluster, controllers, vulnerabilities]
     runs-on: ubuntu-latest
     permissions:
       issues: write

@@ -83,7 +83,7 @@ func management(paused bool) string {
 	all := []any{object{"kind": "Cluster", "metadata": object{"name": "management"}, "spec": object{"paused": paused}}}
 	for _, name := range []string{"management-0", "management-1", "management-2"} {
 		all = append(all,
-			object{"kind": "Hardware", "metadata": object{"name": name}},
+			object{"kind": "Hardware", "metadata": object{"name": name, "annotations": object{"v1alpha1.tinkerbell.org/provisioned": "true"}}},
 			object{"apiVersion": "cluster.x-k8s.io/v1beta2", "kind": "Machine", "metadata": object{"name": name}, "status": object{"nodeRef": object{"name": name}, "conditions": []any{object{"type": "Ready", "status": "True"}}}})
 	}
 	text, err := json.Marshal(object{"items": all})

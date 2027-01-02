@@ -82,6 +82,43 @@ func TestAPartThatNeverComes(t *testing.T) {
 	})
 }
 
+// Somebody else builds such a part, and can fail on the way.
+func TestAPartThatTakesMoreThanOneTry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slow := &part{takes: 4 * time.Second}
+		step := slow.step("the gateway")
+		says := []string{"", "it has no power", "", "it has no power again"}
+		step.Again = func(context.Context) (string, error) {
+			if slow.makes != 1 || slow.looks != 6-len(says) {
+				t.Errorf("it is asked after %d looks and %d times Make", slow.looks, slow.makes)
+			}
+			why := says[0]
+			says = says[1:]
+			return why, nil
+		}
+		got, err := run(t, step)
+		const want = `missing  the gateway: it is not there
+again    the gateway: it has no power
+again    the gateway: it has no power again
+made     the gateway, in 4s
+`
+		if err != nil || got != want {
+			t.Errorf("got %s, %v", got, err)
+		}
+		if got, err := run(t, step); err != nil || got != "ok       the gateway\n" {
+			t.Errorf("the second time: got %s, %v", got, err)
+		}
+
+		gaveUp := errors.New("it never has power")
+		slow = &part{takes: time.Minute}
+		step = slow.step("the gateway")
+		step.Again = func(context.Context) (string, error) { return "", gaveUp }
+		if _, err := run(t, step); !errors.Is(err, gaveUp) || err.Error() != "the gateway: it never has power" {
+			t.Errorf("got %v", err)
+		}
+	})
+}
+
 func TestAFailureStopsTheRun(t *testing.T) {
 	broken := errors.New("the disk is full")
 	yes := func(context.Context) (string, error) { return "it is not there", nil }

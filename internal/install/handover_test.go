@@ -280,6 +280,13 @@ func TestAHandOverThatFails(t *testing.T) {
 		on     func(pair, run.Cmd) (string, int) // what somebody else says about a command on the new cluster, and how often
 		want   string
 	}{
+		// Cluster API would install that machine again, and with it lose what the cluster keeps.
+		"too-early": {
+			before: func(p pair) {
+				p.from.Do("annotate", "--namespace="+p.c.Namespace(), "hardware/management-1", "v1alpha1.tinkerbell.org/provisioned-")
+			},
+			want: "the hand-over to the too-early cluster: Cluster API would install management-1 again, because nobody has noted that it is installed. HOW TO START OVER",
+		},
 		"never-the-same": {
 			on: func(p pair, c run.Cmd) (string, int) {
 				if slices.Contains(c.Args, "get") && len(p.to.List("tinkerbell.org/v1alpha1", "Hardware", p.c.Namespace())) > 0 {
@@ -310,7 +317,7 @@ func TestAHandOverThatFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := example(t)
-			c.Name = name
+			c.Name, c.StartOver = name, "HOW TO START OVER"
 			p := installed(t, from, to, c)
 			if test.before != nil {
 				test.before(p)
@@ -330,6 +337,9 @@ func TestAHandOverThatFails(t *testing.T) {
 			err := steps.Run(t.Context(), &out, c.HandOver(p.api(p.from, anything), p.api(p.to, somebody)))
 			if test.want == "" && err != nil || test.want != "" && (err == nil || err.Error() != test.want) {
 				t.Errorf("got %v, %s", err, out.String())
+			}
+			if all := p.to.List("cluster.x-k8s.io/v1beta2", "Cluster", c.Namespace()); err != nil && len(all) > 0 && kube.At(all[0], "spec", "paused") != true {
+				t.Error("it goes on all the same")
 			}
 		})
 	}

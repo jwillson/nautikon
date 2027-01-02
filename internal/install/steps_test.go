@@ -172,34 +172,66 @@ func TestFollowingTheInstallation(t *testing.T) {
 
 	// A failure is often over by the next time, and Cluster API makes a new workflow for an old
 	// one that is gone. But nobody waits for that without end.
+	again := func(want string) {
+		t.Helper()
+		look(want)
+		if got, err := step.Again(t.Context()); err != nil || got != want {
+			t.Errorf("got %q, %v\nwant %q", got, err, want)
+		}
+		if got := r.Do("get", "workflows", "--all-namespaces", "--ignore-not-found"); got != "" {
+			t.Errorf("the workflow is still there: %s", got)
+		}
+	}
+	gaveUp := func(want string) {
+		t.Helper()
+		look(want)
+		if _, err := step.Again(t.Context()); err == nil || err.Error() != want {
+			t.Errorf("got %v\nwant %q", err, want)
+		}
+	}
+	const first, second = "management-control-plane-a", "management-control-plane-b"
 	failed := object{"tasks": []any{object{
 		"id": "1", "name": "install", "agentID": "52:54:00:00:00:00",
 		"actions": []any{object{"id": "1", "name": "install", "image": "alpine", "timeout": 1800, "state": "FAILED", "message": "exit code 1"}},
 	}}}
-	r.workflow("management-control-plane-a", "management-0", "FAILED", failed)
-	const why = "Tinkerbell could not install management-0: exit code 1"
-	look(why)
-	if err := step.Make(t.Context()); err != nil {
-		t.Fatal(err)
+	if got, err := step.Again(t.Context()); err != nil || got != "" {
+		t.Errorf("nothing has failed yet: %q, %v", got, err)
 	}
-	if got := r.Do("get", "workflows", "--all-namespaces", "--ignore-not-found"); got != "" {
-		t.Errorf("the workflow is still there: %s", got)
-	}
+	r.workflow(first, "management-0", "FAILED", failed)
+	again("Tinkerbell could not install management-0: exit code 1")
 	look("it doesn't answer yet: * InfrastructureReady: no hardware available")
-	r.workflow("management-control-plane-a", "management-0", "TIMEOUT", nil)
-	if got, err := step.Missing(t.Context()); err == nil || err.Error() != "Tinkerbell could not install management-0: it took too long. What it says is in /var/lib/nautikon/machines/management-0/console.log" {
-		t.Errorf("the second failure: %q, %v", got, err)
-	}
+	r.workflow(second, "management-1", "FAILED", failed) // that is another machine
+	again("Tinkerbell could not install management-1: exit code 1")
+	r.workflow(first, "management-0", "TIMEOUT", nil)
+	const tooLong = "Tinkerbell could not install management-0: it took too long. What it says is in /var/lib/nautikon/machines/management-0/console.log"
+	gaveUp(tooLong)
 	// The next run tries it again.
 	step = c.Answers(temporary, own)
-	look("Tinkerbell could not install management-0: it took too long. What it says is in /var/lib/nautikon/machines/management-0/console.log")
+	again(tooLong)
 
-	// The power control has refused something, for example. Only the job for it says what.
-	r.workflow("management-control-plane-a", "management-0", "FAILED", object{"conditions": []any{object{"type": "BootJobFailed", "status": "True", "reason": "Error", "message": "job failed"}}})
-	r.report("bmc.tinkerbell.org/v1alpha1", "Task", "customboot-preparing-management-control-plane-a-task-0",
+	// A machine is quickly switched off and on, so that may fail more often. Sometimes Tinkerbell
+	// loses track of its own jobs.
+	noJob := object{"conditions": []any{object{"type": "BootJobFailed", "status": "True", "reason": "Error", "message": "job failed"}}}
+	job := func(message string) {
+		t.Helper()
+		r.report("bmc.tinkerbell.org/v1alpha1", "Job", "customboot-preparing-"+first,
+			object{"machineRef": object{"name": "management-0", "namespace": "cluster-management"}, "tasks": []any{object{"powerAction": "off"}}},
+			object{"conditions": []any{object{"type": "Running", "status": "True"}, object{"type": "Failed", "status": "True", "message": message}}})
+	}
+	job("task 1 already exists")
+	for range 3 {
+		r.workflow(first, "management-0", "FAILED", noJob)
+		again("Tinkerbell could not install management-0: job failed: task 1 already exists")
+	}
+	// The power control can also have refused something. Then only the task says what.
+	job("task 0 failed")
+	r.report("bmc.tinkerbell.org/v1alpha1", "Task", "customboot-preparing-"+first+"-task-0",
 		object{"task": object{"powerAction": "off"}, "connection": object{"host": "192.0.2.2", "insecureTLS": false}},
 		object{"conditions": []any{object{"type": "Failed", "status": "True", "message": "failed to perform PowerAction: 401"}}})
-	look("Tinkerbell could not install management-0: job failed: failed to perform PowerAction: 401")
+	r.workflow(first, "management-0", "FAILED", noJob)
+	again("Tinkerbell could not install management-0: job failed: failed to perform PowerAction: 401")
+	r.workflow(first, "management-0", "FAILED", noJob)
+	gaveUp("Tinkerbell could not install management-0: job failed: failed to perform PowerAction: 401")
 }
 
 func TestTheWholeCluster(t *testing.T) {
@@ -229,6 +261,10 @@ func TestTheWholeCluster(t *testing.T) {
 		look(machine + " is not ready: * NodeHealthy: no network")
 		r.machine("management-control-plane-"+name, machine, "True", "")
 	}
+	for _, m := range c.Machines {
+		look(m.Name + " isn't noted as installed yet")
+		r.Do("annotate", "hardware/"+m.Name, "--namespace=cluster-management", "v1alpha1.tinkerbell.org/provisioned=true")
+	}
 	look("")
 
 	// The next start of such a machine would be another installation.
@@ -237,9 +273,10 @@ func TestTheWholeCluster(t *testing.T) {
 	r.workflow("management-control-plane-b", "management-1", "POST", nil)
 	look("management-1 has its system, and is being switched off and on")
 	r.workflow("management-control-plane-b", "management-1", "FAILED", nil)
-	look("Tinkerbell could not install management-1: it doesn't say why. What it says is in management-1/console.log")
-	if err := step.Make(t.Context()); err != nil {
-		t.Fatal(err)
+	const why = "Tinkerbell could not install management-1: it doesn't say why. What it says is in management-1/console.log"
+	look(why)
+	if got, err := step.Again(t.Context()); err != nil || got != why {
+		t.Errorf("got %q, %v", got, err)
 	}
 	if got := r.Do("get", "workflows", "--namespace=cluster-management", "--output=name"); strings.Count(got, "\n") != 1 || strings.Contains(got, "plane-b") {
 		t.Errorf("there are %s", got)
@@ -255,6 +292,7 @@ func TestTheWholeCluster(t *testing.T) {
 		}
 		return nil
 	})
+	look("management-1 has not asked for its system. What it says is in management-1/console.log")
 	if err := step.Make(t.Context()); err != nil || !slices.Equal(on, []string{"management-0", "management-2"}) {
 		t.Errorf("it turns on %q, %v", on, err)
 	}
@@ -281,10 +319,17 @@ func TestAnInstallation(t *testing.T) {
 		}
 		return &run.ExitError{Code: 1, Message: "no route to host"}
 	}}
+	// Every now and then, Tinkerbell fails.
+	server.Stumbles = map[string]int{"management-0": 2, "management-2": 1}
 	var out strings.Builder
 	empty := func(context.Context, site.Machine) error { return nil }
 	if err := steps.Run(t.Context(), &out, []steps.Step{c.Describe(api, empty), c.Answers(api, own), c.Complete(api, nil)}); err != nil {
 		t.Fatal(err, out.String())
+	}
+	for _, line := range []string{"again    the API of the management cluster: Tinkerbell could not install management-0: ", "again    the machines of the management cluster: Tinkerbell could not install management-2: "} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("it doesn't say %q:\n%s", line, out.String())
+		}
 	}
 	if got := len(server.List("tinkerbell.org/v1alpha1", "Workflow", c.Namespace())); got != len(c.Machines) {
 		t.Errorf("Tinkerbell has installed %d machines:\n%s", got, out.String())

@@ -22,6 +22,11 @@ type Step struct {
 	// Make builds the part, or what is missing of it.
 	Make func(context.Context) error
 
+	// Again is for a part that somebody else builds, who can fail on the way. It is called
+	// each time something is still missing after Make. It lets them try again, and says what
+	// went wrong, or nothing if nothing has. nil if they never fail.
+	Again func(context.Context) (string, error)
+
 	// Within is the time in which nothing may be missing any more after Make. 0 means
 	// a minute.
 	Within time.Duration
@@ -83,6 +88,17 @@ func (s Step) run(ctx context.Context, out io.Writer) error {
 		}
 		if time.Since(begin) > limit {
 			return errors.New(strings.TrimSpace(fmt.Sprintf("after %s, still: %s\n%s", limit, missing, s.Help)))
+		}
+		if s.Again != nil {
+			why, err := s.Again(ctx)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				if _, err := fmt.Fprintf(out, "again    %s: %s\n", s.Name, why); err != nil {
+					return err
+				}
+			}
 		}
 		select {
 		case <-ctx.Done():

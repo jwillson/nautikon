@@ -141,7 +141,7 @@ func TestApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	management := clustertest.NewWith(t, keys).Live("management-0")
+	management := clustertest.NewWith(t, keys, 0).Live("management-0")
 	for _, c := range []*clustertest.Live{temporary, management} {
 		c.Installers()
 	}

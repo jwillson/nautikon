@@ -197,10 +197,14 @@ func (c Cluster) Complete(on kube.API, turnOn func(context.Context, []site.Machi
 					return c.installs(there, kube.Text(o, "spec", "hardwareRef")), nil
 				}
 			case "Hardware":
+				name := kube.Text(o, "metadata", "name")
 				for _, card := range kube.List(o, "spec", "interfaces") {
 					if kube.At(card, "netboot", "allowPXE") != false {
-						return kube.Text(o, "metadata", "name") + " may still start from the network", nil
+						return name + " may still start from the network", nil
 					}
+				}
+				if !provisioned(o) {
+					return name + " isn't noted as installed yet", nil
 				}
 			}
 		}
@@ -208,60 +212,76 @@ func (c Cluster) Complete(on kube.API, turnOn func(context.Context, []site.Machi
 	})
 }
 
+// provisioned says whether it is noted that a machine has its system. Cluster API installs every
+// other one that belongs to a cluster.
+func provisioned(hardware any) bool {
+	return kube.Text(hardware, "metadata", "annotations", "v1alpha1.tinkerbell.org/provisioned") == "true"
+}
+
 // followed is what tells how far an installation is.
-const followed = "machines.v1beta2.cluster.x-k8s.io,workflows.tinkerbell.org,tasks.bmc.tinkerbell.org,hardware.tinkerbell.org"
+const followed = "machines.v1beta2.cluster.x-k8s.io,workflows.tinkerbell.org,jobs.bmc.tinkerbell.org,tasks.bmc.tinkerbell.org,hardware.tinkerbell.org"
 
 // follow is a step that waits for something that the controllers on a cluster do. If Tinkerbell
-// fails, it gets a second chance. turnOn is the one of Complete.
+// fails with a machine, it gets another chance. turnOn is the one of Complete.
 func (c Cluster) follow(name string, on kube.API, turnOn func(context.Context, []site.Machine) error, limit time.Duration, missing func(context.Context, []any) (string, error)) steps.Step {
-	failed := func(there []any) any {
-		i := slices.IndexFunc(there, func(o any) bool { return kube.Text(o, "kind") == "Workflow" && gaveUp(o) })
-		if i < 0 {
-			return nil
-		}
-		return there[i]
+	var there []any // when somebody has last looked
+	type failure struct {
+		machine   string
+		switching bool
 	}
-	again := false
+	failures := map[failure]int{}
 	return steps.Step{
 		Name: name,
 		Missing: func(ctx context.Context) (string, error) {
-			there, silent, err := on.Objects(ctx, c.Namespace(), followed)
+			var silent string
+			var err error
+			there, silent, err = on.Objects(ctx, c.Namespace(), followed)
 			if err != nil || silent != "" {
 				return silent, err
 			}
 			why, err := missing(ctx, there)
-			if err != nil || why == "" {
-				return "", err
-			}
-			if w := failed(there); w != nil {
+			if w := failed(there); err == nil && why != "" && w != nil {
 				why = c.installs(there, kube.Text(w, "spec", "hardwareRef"))
-				if again {
-					return "", errors.New(why)
-				}
 			}
-			return why, nil
+			return why, err
 		},
-		// Cluster API makes a new workflow when an old one is gone.
 		Make: func(ctx context.Context) error {
-			again = true
-			there, silent, err := on.Objects(ctx, c.Namespace(), followed)
-			if err != nil || silent != "" {
-				return err
-			}
-			if turnOn != nil {
-				if err := turnOn(ctx, c.installed(there)); err != nil {
-					return err
-				}
-			}
-			w := failed(there)
-			if w == nil {
+			if turnOn == nil {
 				return nil
 			}
-			return on.Do(ctx, nil, nil, "delete", "workflows.tinkerbell.org", kube.Text(w, "metadata", "name"), "--namespace="+c.Namespace())
+			return turnOn(ctx, c.installed(there))
+		},
+		// Cluster API makes a new workflow when an old one is gone.
+		Again: func(ctx context.Context) (string, error) {
+			w := failed(there)
+			if w == nil {
+				return "", nil
+			}
+			f, chances := failure{kube.Text(w, "spec", "hardwareRef"), false}, 2
+			if len(problems(kube.List(w, "status", "conditions"))) > 0 {
+				// A machine was not switched off or on. That is quickly tried again, and until 0.26
+				// Tinkerbell sometimes loses track of its own jobs for it:
+				// https://github.com/tinkerbell/tinkerbell/commit/8f989f8d65
+				f.switching, chances = true, 5
+			}
+			why := c.installs(there, f.machine)
+			if failures[f]++; failures[f] == chances {
+				return "", errors.New(why)
+			}
+			return why, on.Do(ctx, nil, nil, "delete", "workflows.tinkerbell.org", kube.Text(w, "metadata", "name"), "--namespace="+c.Namespace())
 		},
 		Within: limit,
 		Help:   c.StartOver,
 	}
+}
+
+// failed returns a workflow with which Tinkerbell doesn't go on, or nil.
+func failed(there []any) any {
+	i := slices.IndexFunc(there, func(o any) bool { return kube.Text(o, "kind") == "Workflow" && gaveUp(o) })
+	if i < 0 {
+		return nil
+	}
+	return there[i]
 }
 
 // installed returns the machines that Tinkerbell has nothing to do with at the moment.
@@ -332,13 +352,6 @@ func (c Cluster) installs(there []any, machine string) string {
 
 // complaints returns what is known about the failure of a workflow.
 func complaints(there []any, workflow any) (all []string) {
-	failed := func(conditions []any) {
-		for _, condition := range conditions {
-			if strings.HasSuffix(kube.Text(condition, "type"), "Failed") && kube.Text(condition, "status") == "True" {
-				all = append(all, kube.Text(condition, "message"))
-			}
-		}
-	}
 	for _, task := range kube.List(workflow, "status", "tasks") {
 		for _, action := range kube.List(task, "actions") {
 			if gaveUp(map[string]any{"status": action}) {
@@ -346,11 +359,30 @@ func complaints(there []any, workflow any) (all []string) {
 			}
 		}
 	}
-	failed(kube.List(workflow, "status", "conditions"))
-	for _, o := range there { // what the power control has answered
-		if kube.Text(o, "kind") == "Task" && strings.Contains(kube.Text(o, "metadata", "name"), kube.Text(workflow, "metadata", "name")+"-task-") {
-			failed(kube.List(o, "status", "conditions"))
+	all = append(all, problems(kube.List(workflow, "status", "conditions"))...)
+	// A job for the power control has a few tasks. If one of them failed, the job only says which.
+	name := kube.Text(workflow, "metadata", "name")
+	var jobs, tasks []string
+	for _, o := range there {
+		switch its := kube.Text(o, "metadata", "name"); {
+		case kube.Text(o, "kind") == "Job" && strings.HasSuffix(its, "-"+name):
+			jobs = append(jobs, problems(kube.List(o, "status", "conditions"))...)
+		case kube.Text(o, "kind") == "Task" && strings.Contains(its, "-"+name+"-task-"):
+			tasks = append(tasks, problems(kube.List(o, "status", "conditions"))...)
 		}
 	}
-	return slices.DeleteFunc(all, func(reason string) bool { return reason == "" })
+	if tasks == nil {
+		tasks = jobs
+	}
+	return slices.DeleteFunc(append(all, tasks...), func(reason string) bool { return reason == "" })
+}
+
+// problems returns what an object says about what has failed.
+func problems(conditions []any) (all []string) {
+	for _, condition := range conditions {
+		if strings.HasSuffix(kube.Text(condition, "type"), "Failed") && kube.Text(condition, "status") == "True" {
+			all = append(all, kube.Text(condition, "message"))
+		}
+	}
+	return all
 }

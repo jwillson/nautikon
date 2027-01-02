@@ -36,12 +36,8 @@ func crd(name, sha256 string) host.Download {
 func (s *Server) Installers() {
 	s.t.Helper()
 	var kinds []string
-	for _, d := range installers {
-		text, err := os.ReadFile(hosttest.Program(s.t, d))
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		for _, object := range strings.Split(string(text), "\n---\n") {
+	for _, text := range s.described() {
+		for _, object := range strings.Split(text, "\n---\n") {
 			if strings.Contains(object, "\nkind: CustomResourceDefinition\n") {
 				kinds = append(kinds, object)
 			}
@@ -51,4 +47,17 @@ func (s *Server) Installers() {
 		s.t.Fatal(err)
 	}
 	s.Do("wait", "--for=condition=Established", "crd", "--all")
+}
+
+// described returns the files of the installers.
+func (s *Server) described() (files []string) {
+	s.t.Helper()
+	for _, d := range installers {
+		text, err := os.ReadFile(hosttest.Program(s.t, d))
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		files = append(files, string(text))
+	}
+	return files
 }

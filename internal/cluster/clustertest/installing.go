@@ -26,6 +26,7 @@ const (
 	planes    = "controlplane.cluster.x-k8s.io/v1beta2"
 	infra     = "infrastructure.cluster.x-k8s.io/v1beta1"
 	tinker    = "tinkerbell.org/v1alpha1"
+	rufio     = "bmc.tinkerbell.org/v1alpha1"
 )
 
 // For returns the server for a test within another one.
@@ -347,6 +348,16 @@ func (c *installing) workflow(name string, t, hardware fields) {
 	netboot := func(allowed bool) fields {
 		cards := kube.List(hardware, "spec", "interfaces")
 		return fields{"spec": fields{"interfaces": []any{kube.Merge(cards[0], fields{"netboot": fields{"allowPXE": allowed}})}}}
+	}
+	its := kube.Text(hardware, "metadata", "name")
+	if next == "PENDING" && c.Stumbles[its] > 0 {
+		c.Stumbles[its]--
+		job := c.new(rufio, "Job", "customboot-preparing-"+name, w, fields{"spec": fields{
+			"machineRef": fields{"name": its, "namespace": c.namespace}, "tasks": []any{fields{"powerAction": "off"}, fields{"powerAction": "on"}},
+		}})
+		c.says(job, "rufio", fields{"conditions": []any{fields{"type": "Failed", "status": "True", "message": "the task exists already"}}})
+		c.says(w, "tinkerbell", fields{"state": "FAILED", "conditions": []any{fields{"type": "BootJobFailed", "status": "True", "reason": "Error", "message": "job failed"}}})
+		return
 	}
 	switch next {
 	case "PREPARING":

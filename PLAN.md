@@ -251,10 +251,14 @@ How the management cluster (3f) works:
   folder of secrets, and the host gives it to the control planes. Cluster API never sees it.
 - **Every machine has a small proxy** at `kubernetes:7443`, which knows all control planes. So the cluster's shared address,
   which kube-vip moves from one to another, isn't needed for a start from cold.
+- **If an installation fails, nautikon has it tried again,** once in each run. If a machine only wasn't switched off or on, that
+  takes seconds, so it gets four more tries. It needs them: up to 0.25 Tinkerbell sometimes loses track of its own work there.
 - **The temporary cluster stops before it hands over,** for good. Then nautikon copies what it knows, with who owns what and
   who has set what. It compares both, and only then may the management cluster begin. So there are never two that look after
   the same machines, and nothing happens to the machines. If that stops anywhere, the next run goes on. Only at the end does
   koptes remove the temporary cluster.
+- **Cluster API installs every machine that isn't noted as installed,** and erases it with that. So nautikon looks at each of
+  these notes before the management cluster may begin, and stops if one is missing.
 - **nautikon gets into the cluster with a certificate that it makes itself** from the folder of secrets, and that ends after
   a day. `nautikon kubeconfig` prints one for a person. So nobody has to keep a file from the cluster.
 - **Later runs look at it as at everything else:** whether it answers, has what the repository says, and has all its
@@ -262,9 +266,10 @@ How the management cluster (3f) works:
   clusters need it. If the site file has more or fewer machines than the cluster, nautikon says so and stops.
 - **The control planes' certificates are valid for three years,** the longest that Cluster API allows. A control plane that
   is made again gets new ones.
-- **Still to prove:** an installation by the real Tinkerbell. So far, a test plays Cluster API and Tinkerbell, with their
-  real kinds of objects on two real API servers (`TestApply`). What a machine does by itself runs for real in containers:
-  writing the image, the first start with cloud-init, and the proxy.
+- **Still to prove:** an installation of real machines. In one test, the real Cluster API and Tinkerbell install a cluster with
+  nautikon's power control, and hand it over (`TestRealControllers`), but the test plays the machines. What a machine does by
+  itself runs for real in containers: writing the image, the first start with cloud-init, and the proxy. The test of a whole
+  site plays Cluster API and Tinkerbell too, on two real API servers (`TestApply`).
 
 What the release asks of nautikon in parts that are still to come (its `clusters/machines.md` has the whole list):
 

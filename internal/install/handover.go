@@ -250,7 +250,18 @@ func (c Cluster) TakeOver(on kube.API) steps.Step {
 			}
 			return ""
 		}),
-		Make: func(ctx context.Context) error { return c.setPaused(ctx, on, "null") },
+		Make: func(ctx context.Context) error {
+			there, silent, err := on.Objects(ctx, c.Namespace(), "hardware.v1alpha1.tinkerbell.org")
+			if err != nil || silent != "" {
+				return errors.Join(err, text(silent))
+			}
+			for _, m := range c.Machines {
+				if !provisioned(kube.Find(there, "Hardware", m.Name)) {
+					return fmt.Errorf("Cluster API would install %s again, because nobody has noted that it is installed. %s", m.Name, c.StartOver)
+				}
+			}
+			return c.setPaused(ctx, on, "null")
+		},
 		// Cluster API looks at everything at least every ten minutes, whatever it has missed.
 		Within: 15 * time.Minute,
 	}

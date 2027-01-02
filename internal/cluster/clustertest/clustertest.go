@@ -4,6 +4,7 @@ package clustertest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -43,6 +44,9 @@ type Server struct {
 	Kubeconfig string // the path of the file that lets somebody in
 	Kubectl    string // the path of the program
 
+	// Stumbles says how often Installing fails to install a machine before it does.
+	Stumbles map[string]int
+
 	t      *testing.T
 	client *http.Client
 }
@@ -50,40 +54,53 @@ type Server struct {
 // New starts an API server, which ends with the test. It can get options beside its own.
 func New(t *testing.T, options ...string) *Server {
 	t.Helper()
-	return serve(t, t.TempDir(), options)
+	return serve(t, t.TempDir(), 0, options)
 }
 
 // NewWith starts one that belongs to a CA, like that of a real cluster. Whoever has a certificate
-// of it gets in.
-func NewWith(t *testing.T, keys secrets.Cluster) *Server {
+// of it gets in. The port 0 stands for any that is free.
+func NewWith(t *testing.T, keys secrets.Cluster, port int) *Server {
 	t.Helper()
 	ca, err := tls.X509KeyPair(keys.Certificate, keys.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
+	certificate, key := identify(t, "kube-apiserver", &ca)
+	// The API server takes what it finds there.
+	dir := Folder(t, map[string]string{
+		"certs/ca.crt":        string(keys.Certificate),
+		"certs/apiserver.crt": certificate + string(keys.Certificate),
+		"certs/apiserver.key": key,
+	})
+	return serve(t, dir, port, []string{"--client-ca-file=" + filepath.Join(dir, "certs/ca.crt")})
+}
+
+// identify returns a certificate for a program on this computer, and its key. Without a CA, the
+// certificate stands for itself.
+func identify(t *testing.T, name string, ca *tls.Certificate) (certificate, private string) {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
 	its := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "kube-apiserver"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
 		NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	certificate, err := x509.CreateCertificate(rand.Reader, its, ca.Leaf, key.Public(), ca.PrivateKey)
+	if ca == nil {
+		its.IsCA, its.BasicConstraintsValid, its.KeyUsage = true, true, its.KeyUsage|x509.KeyUsageCertSign
+		ca = &tls.Certificate{Leaf: its, PrivateKey: key}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, its, ca.Leaf, key.Public(), ca.PrivateKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The API server takes what it finds there.
-	dir := Folder(t, map[string]string{
-		"certs/ca.crt":        string(keys.Certificate),
-		"certs/apiserver.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate})) + string(keys.Certificate),
-		"certs/apiserver.key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
-	})
-	return serve(t, dir, []string{"--client-ca-file=" + filepath.Join(dir, "certs/ca.crt")})
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
 // serve starts the server, with all that it keeps in a folder.
-func serve(t *testing.T, dir string, options []string) *Server {
+func serve(t *testing.T, dir string, port int, options []string) *Server {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("it starts an API server")
@@ -97,6 +114,7 @@ func serve(t *testing.T, dir string, options []string) *Server {
 		t.Fatal(err)
 	}
 	ports := freePorts(t, 3)
+	ports[2] = cmp.Or(port, ports[2])
 	url := fmt.Sprintf("https://127.0.0.1:%d", ports[2])
 	files := map[string]string{
 		"accounts.key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
