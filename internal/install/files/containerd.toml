@@ -1,0 +1,6 @@
+# containerd writes an image to the disk before it notes that it has it. Otherwise a power cut in the next half
+# minute leaves empty files, and whatever starts from that image fails until somebody removes it.
+version = 3
+
+[plugins.'io.containerd.cri.v1.images']
+  image_pull_with_sync_fs = true
