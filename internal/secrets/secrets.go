@@ -1,9 +1,9 @@
 // Package secrets keeps the secrets of a site, in one folder.
 //
-// The folder has a key for each cluster, and the files that go into the site's
-// git repository. The secret ones are encrypted, so that only the cluster that
-// needs them can read them. So the keys are all that has to stay secret, and
-// whoever has a copy of the folder can build the site again.
+// The folder has the keys of the site, and the files that go into its git
+// repository. The secret ones are encrypted, so that only the cluster that needs
+// them can read them. So the keys are all that has to stay secret, and whoever has
+// a copy of the folder can build the site again.
 package secrets
 
 import (
@@ -76,6 +76,13 @@ func Make(ctx context.Context, dir, site string) ([]string, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+	}
+	for name, purpose := range sshKeys {
+		if !there(sshFile(name)) {
+			if files[sshFile(name)], err = newSSHKey(fmt.Sprintf(purpose, site)); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for name, generate := range generators {

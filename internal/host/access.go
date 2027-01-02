@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"syscall"
+
+	"github.com/jwillson/nautikon/internal/run"
 )
 
 // access says whether QEMU can get to the folder with the machines' disks. It has a
@@ -43,7 +45,7 @@ func (h *Host) access(ctx context.Context) error {
 			return err
 		}
 		if !open {
-			text += fmt.Sprintf("\n  setfacl -m u:%d:x %s", qemu.UID, quote(folder))
+			text += fmt.Sprintf("\n  setfacl -m u:%d:x %s", qemu.UID, run.Quote(folder))
 		}
 	}
 	if text != "" {

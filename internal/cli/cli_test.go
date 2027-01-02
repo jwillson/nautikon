@@ -157,8 +157,14 @@ func TestSecretsSaysWhatItMade(t *testing.T) {
 	}
 	stdout, stderr, code := run(t, "secrets", "--site", path, "--to", to)
 	want := "Made in " + to + `:
+  keys/gateway.ssh
+  keys/keeper.ssh
+  keys/login.ssh
+  keys/management.ssh
   keys/platform.agekey
+  keys/platform.ssh
   keys/storage.agekey
+  keys/storage.ssh
   site/storage/consumers.sops.yaml
   site/storage/rustfs-root.sops.yaml
   site/storage/san-ca.crt

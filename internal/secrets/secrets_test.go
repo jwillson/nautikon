@@ -162,7 +162,7 @@ func TestOnlyTheOwnerCanReadTheFolder(t *testing.T) {
 	if got := content(t, dir)[".gitignore"]; !strings.HasSuffix(got, "\n*\n") {
 		t.Errorf(".gitignore is %q", got)
 	}
-	for name, want := range map[string]fs.FileMode{"": 0o700, "keys/storage.agekey": 0o600, "keys/platform.agekey": 0o600} {
+	for name, want := range map[string]fs.FileMode{"": 0o700, "keys/storage.agekey": 0o600, "keys/platform.agekey": 0o600, "keys/login.ssh": 0o600} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
@@ -175,6 +175,50 @@ func TestOnlyTheOwnerCanReadTheFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Make(t.Context(), dir, "example"); err == nil || !strings.Contains(err.Error(), "others can read") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestEachMachineAndClusterHasAnSSHKey(t *testing.T) {
+	dir := made(t)
+	public := map[string]bool{}
+	for _, name := range []string{"login", "gateway", "keeper", "management", "storage", "platform"} {
+		key, err := SSH(dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// ssh itself reads it too, and sees the same key.
+		path := filepath.Join(dir, "keys", name+".ssh")
+		var out strings.Builder
+		if err := run.Run(t.Context(), run.Cmd{Args: []string{"ssh-keygen", "-y", "-P", "", "-f", path}, Stdout: &out}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Fields(out.String()); len(got) < 2 || got[0] != "ssh-ed25519" || got[0]+" "+got[1] != key.Public {
+			t.Errorf("%s: nautikon reads %q, and ssh %q", name, key.Public, got)
+		}
+		if got := content(t, dir)["keys/"+name+".ssh"]; key.Private != got {
+			t.Errorf("%s: it is not what the file has", name)
+		}
+		public[key.Public] = true
+	}
+	if len(public) != 6 {
+		t.Errorf("there are only %d different keys", len(public))
+	}
+}
+
+func TestAnSSHKeyThatIsNone(t *testing.T) {
+	dir := made(t)
+	path := filepath.Join(dir, "keys", "login.ssh")
+	if err := os.WriteFile(path, []byte("hunter2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SSH(dir, "login"); err == nil || !strings.Contains(err.Error(), path+" doesn't hold an ssh key") || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("got %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SSH(dir, "login"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("got %v", err)
 	}
 }

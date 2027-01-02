@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/jwillson/nautikon/internal/libvirt"
+	"github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/site"
 )
 
@@ -158,7 +159,7 @@ func (h *Host) folder(ctx context.Context, known bool) error {
 	info, err := os.Stat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("%s isn't there. To make it:\n  sudo install -d -o $USER -m 0711 %s", dir, quote(dir))
+		return fmt.Errorf("%s isn't there. To make it:\n  sudo install -d -o $USER -m 0711 %s", dir, run.Quote(dir))
 	case err != nil:
 		return err
 	case !info.IsDir():
@@ -166,7 +167,7 @@ func (h *Host) folder(ctx context.Context, known bool) error {
 	}
 	const write, enter = 2, 1
 	if err := syscall.Access(dir, write|enter); err != nil {
-		return fmt.Errorf("this user can't write to %s. If it is only for nautikon, this changes it:\n  sudo chown $USER %s", dir, quote(dir))
+		return fmt.Errorf("this user can't write to %s. If it is only for nautikon, this changes it:\n  sudo chown $USER %s", dir, run.Quote(dir))
 	}
 	if !known {
 		return nil
@@ -246,6 +247,3 @@ func (s System) fault() error {
 		"  echo 0 | sudo tee /%s_recovery_ratio\n"+
 		"  echo options kvm nx_huge_pages_recovery_ratio=0 | sudo tee /etc/modprobe.d/nautikon.conf", version, parameters)
 }
-
-// quote makes one word of a text in a shell.
-func quote(text string) string { return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'" }

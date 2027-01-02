@@ -33,7 +33,7 @@ There is no release yet.
 `render --secrets <folder>` puts them in. It needs the program [sops](https://github.com/getsops/sops), 3.13 or later.
 The folder holds:
 
-- `keys/`: a key for each cluster that reads secrets. **Only these must stay secret.** Keep a copy of the folder in a safe
+- `keys/`: a key for each cluster that reads secrets, and ssh keys. **Only these must stay secret.** Keep a copy of the folder in a safe
   place: without the keys, nobody can read the site's secrets again.
 - `site/`: the files for the repository. The secret ones are encrypted, each for the one cluster that needs it.
 

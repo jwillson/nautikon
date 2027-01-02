@@ -55,7 +55,7 @@ func Run(ctx context.Context, c Cmd) error {
 	cmd.Stdin = c.Stdin
 	cmd.Stdout = c.Stdout
 	cmd.Stderr = c.Stderr
-	var end tail
+	var end Tail
 	if c.Stderr == nil {
 		cmd.Stderr = &end
 	}
@@ -78,7 +78,7 @@ func Run(ctx context.Context, c Cmd) error {
 		return nil // it succeeded, and only a child of it still has the output open
 	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-		message := fmt.Sprintf("%s: %s\n%s", name, exit, end.lines())
+		message := fmt.Sprintf("%s: %s\n%s", name, exit, end.Lines())
 		return &ExitError{exit.ExitCode(), strings.TrimSpace(message)}
 	}
 	return err
@@ -94,15 +94,24 @@ func Find(program string) bool {
 	return false
 }
 
-// tail keeps the end of what is written to it.
-type tail struct {
+// Quote makes one word in a shell of each text.
+func Quote(words ...string) string {
+	quoted := make([]string, len(words))
+	for i, word := range words {
+		quoted[i] = "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+	}
+	return strings.Join(quoted, " ")
+}
+
+// Tail keeps the end of what is written to it.
+type Tail struct {
 	kept []byte
 	cut  bool
 }
 
 const tailSize = 4096
 
-func (t *tail) Write(p []byte) (int, error) {
+func (t *Tail) Write(p []byte) (int, error) {
 	t.kept = append(t.kept, p...)
 	if extra := len(t.kept) - tailSize; extra > 0 {
 		t.kept = append(t.kept[:0], t.kept[extra:]...)
@@ -111,8 +120,8 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// lines returns the end without the line that was cut.
-func (t *tail) lines() []byte {
+// Lines returns the end without the line that was cut.
+func (t *Tail) Lines() []byte {
 	if t.cut {
 		if _, rest, ok := bytes.Cut(t.kept, []byte("\n")); ok {
 			return rest
