@@ -149,10 +149,15 @@ func TestRenderWithTheWrongSecrets(t *testing.T) {
 	}
 }
 
-func TestSecretsSaysWhatItMade(t *testing.T) {
+func needsSops(t *testing.T) {
+	t.Helper()
 	if err := program.Run(t.Context(), program.Cmd{Args: []string{"sops", "--version"}}); errors.Is(err, program.ErrNotFound) {
 		t.Skip("there is no sops here") // the tests of the package secrets make sure that CI has it
 	}
+}
+
+func TestSecretsSaysWhatItMade(t *testing.T) {
+	needsSops(t)
 	dir := t.TempDir()
 	path, to := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "secrets")
 	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
@@ -238,6 +243,25 @@ These files are still missing, and what reads them can't start:
 `
 	if code != 0 || stdout != want {
 		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestKubeconfig(t *testing.T) {
+	needsSops(t)
+	dir := t.TempDir()
+	path, folder := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "secrets")
+	for _, args := range [][]string{{"init", "--site", path}, {"secrets", "--site", path, "--to", folder}} {
+		if _, stderr, code := run(t, args...); code != 0 {
+			t.Fatal(stderr)
+		}
+	}
+	stdout, stderr, code := run(t, "kubeconfig", "storage", "--site", path, "--secrets", folder)
+	if code != 0 || !strings.Contains(stdout, "server: https://192.0.2.84:6443\n") || !strings.Contains(stdout, "current-context: example-storage\n") {
+		t.Errorf("got %d, %s\n%s", code, stderr, stdout)
+	}
+	stdout, stderr, code = run(t, "kubeconfig", "mine", "--site", path, "--secrets", folder)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "there is no cluster mine, only management, storage and platform") {
+		t.Errorf("got %d, %s\n%s", code, stderr, stdout)
 	}
 }
 

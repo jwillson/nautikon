@@ -7,8 +7,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"net"
 	"time"
 
+	"github.com/jwillson/nautikon/internal/settings"
 	"github.com/jwillson/nautikon/internal/site"
 )
 
@@ -75,4 +77,27 @@ func (c Cluster) Admin() (certificate, key []byte, err error) {
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}, ca.Leaf, ca.PrivateKey)
+}
+
+// Kubeconfig returns the file with which kubectl gets into the cluster for a day. The name is
+// for a person who adds it to others.
+func (c Cluster) Kubeconfig(name, address string) ([]byte, error) {
+	certificate, key, err := c.Admin()
+	if err != nil {
+		return nil, err
+	}
+	return settings.Text(map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Config",
+		"clusters": []any{map[string]any{"name": name, "cluster": map[string]any{
+			"server":                     "https://" + net.JoinHostPort(address, "6443"),
+			"certificate-authority-data": base64.StdEncoding.EncodeToString(c.Certificate),
+		}}},
+		"users": []any{map[string]any{"name": name, "user": map[string]any{
+			"client-certificate-data": base64.StdEncoding.EncodeToString(certificate),
+			"client-key-data":         base64.StdEncoding.EncodeToString(key),
+		}}},
+		"contexts":        []any{map[string]any{"name": name, "context": map[string]any{"cluster": name, "user": name}}},
+		"current-context": name,
+	}), nil
 }

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/jwillson/nautikon/internal/site"
 )
 
@@ -83,6 +85,65 @@ func TestTheAdminOfACluster(t *testing.T) {
 	}
 	if got := content(t, dir); strings.Contains(strings.Join(values(got), ""), string(key)) {
 		t.Error("it is in the folder")
+	}
+}
+
+// A person can add the file to others of the same kind, so its names tell the site.
+func TestTheWayIntoACluster(t *testing.T) {
+	t.Parallel()
+	dir, s := made(t), example(t)
+	for _, cluster := range s.InOrder() {
+		c, err := ForCluster(dir, s, cluster.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := c.Kubeconfig(s.Name+"-"+cluster.Name, cluster.API.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		type named struct {
+			Name    string `yaml:"name"`
+			Cluster struct {
+				Server string `yaml:"server"`
+				CA     string `yaml:"certificate-authority-data"`
+			} `yaml:"cluster"`
+			User struct {
+				Certificate string `yaml:"client-certificate-data"`
+				Key         string `yaml:"client-key-data"`
+			} `yaml:"user"`
+			Context struct {
+				Cluster string `yaml:"cluster"`
+				User    string `yaml:"user"`
+			} `yaml:"context"`
+		}
+		var file struct {
+			APIVersion string  `yaml:"apiVersion"`
+			Kind       string  `yaml:"kind"`
+			Clusters   []named `yaml:"clusters"`
+			Users      []named `yaml:"users"`
+			Contexts   []named `yaml:"contexts"`
+			Current    string  `yaml:"current-context"`
+		}
+		if err := yaml.Load(text, &file, yaml.WithKnownFields()); err != nil {
+			t.Fatalf("%v in\n%s", err, text)
+		}
+		name := "example-" + cluster.Name
+		if len(file.Clusters) != 1 || len(file.Users) != 1 || len(file.Contexts) != 1 || file.APIVersion != "v1" || file.Kind != "Config" {
+			t.Fatalf("got\n%s", text)
+		}
+		for _, got := range []string{file.Clusters[0].Name, file.Users[0].Name, file.Contexts[0].Name, file.Contexts[0].Context.Cluster, file.Contexts[0].Context.User, file.Current} {
+			if got != name {
+				t.Errorf("it has the name %s, want %s", got, name)
+			}
+		}
+		if got := file.Clusters[0].Cluster; got.Server != "https://"+cluster.API.String()+":6443" || got.CA != base64.StdEncoding.EncodeToString(c.Certificate) {
+			t.Errorf("got %+v", got)
+		}
+		certificate, err1 := base64.StdEncoding.DecodeString(file.Users[0].User.Certificate)
+		key, err2 := base64.StdEncoding.DecodeString(file.Users[0].User.Key)
+		if _, err := tls.X509KeyPair(certificate, key); errors.Join(err, err1, err2) != nil {
+			t.Error(err, err1, err2)
+		}
 	}
 }
 
