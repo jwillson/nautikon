@@ -127,6 +127,32 @@ func (s *Site) IQN() string {
 	return "iqn.2027-01." + strings.Join(words, ".") + "." + cmp.Or(s.Clusters.Storage.Name, storageCluster)
 }
 
+// URL is where the clusters find a service: the site's own, or the one on
+// nautikon's machine. It has no slash at its end.
+func (s *Site) URL(service Service) string {
+	if url := s.Services.Existing[service]; url != "" {
+		return strings.TrimRight(url, "/")
+	}
+	gateway, keeper := s.Services.Gateway, s.Services.Keeper
+	switch service {
+	case "git":
+		return "ssh://git@" + gateway.String() + "/srv/git/gitops.git"
+	case "images":
+		return "http://" + gateway.String() + ":8088"
+	case "alerts":
+		return "http://" + keeper.String() + ":2586"
+	case "unseal":
+		return "https://" + keeper.String() + ":8200"
+	case watchdog:
+		// Away from the alerts, so that each can report the other's silence.
+		if !gateway.IsValid() {
+			gateway = keeper
+		}
+		return "http://" + gateway.String() + ":9095"
+	}
+	return ""
+}
+
 // InOrder returns the clusters in the order in which they are built.
 func (s *Site) InOrder() []NamedCluster {
 	return []NamedCluster{

@@ -32,7 +32,7 @@ network:
 
 # What has to run before the first cluster. nautikon makes two machines for it.
 services:
-  gateway: 192.0.2.1  # router, dhcp, dns, time, git and images
+  gateway: 192.0.2.1  # router, dhcp, dns, time, git, images and watchdog, which notices when alerts stop
   keeper: 192.0.2.12  # unseal and alerts
   # What the site has already, by name. nautikon then leaves it out. For example:
   #   existing:

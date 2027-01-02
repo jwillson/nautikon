@@ -30,13 +30,13 @@ func Variables(s *site.Site) map[string]string {
 		"SITE_ADMIN":   s.Admin.User,
 		"SITE_HOST":    s.Host.Address.String(),
 		"SITE_NETWORK": s.Network.Machines.String(),
-		"SITE_GIT_URL": gitURL(s),
-	}
-	if s.Services.Gateway.IsValid() {
-		values["SITE_GATEWAY"] = s.Services.Gateway.String()
-	}
-	if s.Services.Keeper.IsValid() {
-		values["SITE_KEEPER"] = s.Services.Keeper.String()
+
+		"SITE_GIT_URL":     s.URL("git"),
+		"SITE_IMAGES_URL":  s.URL("images"),
+		"SITE_UNSEAL_URL":  s.URL("unseal"),
+		"SITE_ALERTS_URL":  s.URL("watchdog"),
+		"SITE_NTFY_URL":    s.URL("alerts"),
+		"SITE_NTFY_PREFIX": s.Name,
 	}
 	if storage := s.Network.Storage; storage.Network.IsValid() {
 		values["SITE_STORAGE_NETWORK"] = storage.Network.String()
@@ -70,14 +70,6 @@ func Variables(s *site.Site) map[string]string {
 		values[scratch] = values[home]
 	}
 	return values
-}
-
-// gitURL is where Flux finds the site's repository.
-func gitURL(s *site.Site) string {
-	if url := s.Services.Existing["git"]; url != "" {
-		return url
-	}
-	return "ssh://git@" + s.Services.Gateway.String() + "/srv/git/gitops.git"
 }
 
 func addRange(values map[string]string, name string, r site.Range) {

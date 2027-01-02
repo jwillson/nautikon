@@ -329,7 +329,7 @@ func (k *checker) own(at place, a Address, owner string) {
 
 func (k *checker) services() {
 	at := place{"services", "existing"}
-	known := slices.Concat(gatewayServices, keeperServices)
+	known := slices.Concat(gatewayServices, keeperServices, []Service{watchdog})
 	for _, service := range slices.Sorted(maps.Keys(k.Services.Existing)) {
 		where := k.Services.Existing[service]
 		here := at.to(string(service))
@@ -339,6 +339,8 @@ func (k *checker) services() {
 			k.add(here, "%s doesn't say where it is", here)
 		} else if service == "git" {
 			k.git(here, where)
+		} else if slices.Contains([]Service{"images", "unseal", "alerts", watchdog}, service) {
+			k.web(here, service, where)
 		}
 		// One address can have several of the site's services.
 		if ip, err := netip.ParseAddr(where); err == nil && k.claimed[ip] == "" {
@@ -349,6 +351,9 @@ func (k *checker) services() {
 	k.required(place{"host", "address"}, k.Host.Address)
 	k.serviceMachine("gateway", k.Services.Gateway, gatewayServices)
 	k.serviceMachine("keeper", k.Services.Keeper, keeperServices)
+	if _, ok := k.Services.Existing[watchdog]; !ok && !k.Services.Gateway.IsValid() && !k.Services.Keeper.IsValid() {
+		k.add(at, "%s is missing, and the site has no gateway or keeper that could run it", at.to(string(watchdog)))
+	}
 }
 
 // git checks the address that every cluster's Flux reads the repository from.
@@ -358,6 +363,22 @@ func (k *checker) git(at place, where string) {
 		// Without the value: a password could be in it.
 		k.add(at, "%s is not an address that Flux can read, such as ssh://git@git.example.org/platform.git", at)
 	} else if _, ok := address.User.Password(); ok {
+		k.add(at, "%s has a password in it, and everybody who reads the site's repository would see it", at)
+	}
+}
+
+// web checks the address of a service that the clusters reach with HTTP.
+func (k *checker) web(at place, service Service, where string) {
+	scheme := "https"
+	if service == "images" {
+		scheme = "http" // what it serves is checked by its sum
+	}
+	address, err := url.Parse(where)
+	if err != nil || address.Scheme != "https" && (address.Scheme != "http" || service == "unseal") ||
+		address.Hostname() == "" || strings.ContainsAny(where, "?#$ ") {
+		// Without the value: a password could be in it.
+		k.add(at, "%s is not an address such as %s://%s.example.org", at, scheme, service)
+	} else if address.User != nil {
 		k.add(at, "%s has a password in it, and everybody who reads the site's repository would see it", at)
 	}
 }

@@ -113,7 +113,7 @@ func gitRepository(s *site.Site) object {
 		"spec": object{
 			"interval":  "5m",
 			"timeout":   "60s",
-			"url":       gitURL(s),
+			"url":       s.URL("git"),
 			"ref":       object{"branch": "main"},
 			"secretRef": object{"name": "git-auth"},
 		},

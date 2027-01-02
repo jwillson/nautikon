@@ -87,11 +87,14 @@ func TestVariables(t *testing.T) {
 		"SITE_ZONE":            "k8s.example.org",
 		"SITE_ADMIN":           "admin",
 		"SITE_HOST":            "192.0.2.2",
-		"SITE_GATEWAY":         "192.0.2.1",
-		"SITE_KEEPER":          "192.0.2.12",
 		"SITE_NETWORK":         "192.0.2.0/24",
 		"SITE_STORAGE_NETWORK": "198.51.100.0/24",
 		"SITE_GIT_URL":         "ssh://git@192.0.2.1/srv/git/gitops.git",
+		"SITE_IMAGES_URL":      "http://192.0.2.1:8088",
+		"SITE_ALERTS_URL":      "http://192.0.2.1:9095",
+		"SITE_NTFY_URL":        "http://192.0.2.12:2586",
+		"SITE_NTFY_PREFIX":     "example",
+		"SITE_UNSEAL_URL":      "https://192.0.2.12:8200",
 
 		"SITE_STORAGE_NETWORK_PODS_FIRST": "198.51.100.160",
 		"SITE_STORAGE_NETWORK_PODS_LAST":  "198.51.100.191",
@@ -146,13 +149,34 @@ func TestScratchFilesGoToTheirOwnTierIfThereIsOne(t *testing.T) {
 	}
 }
 
+func TestServicesThatTheSiteHas(t *testing.T) {
+	s := example(t)
+	s.Services.Gateway = site.Address{}
+	s.Services.Existing = map[site.Service]string{"images": "http://images.example.org/nautikon/", "alerts": "https://alerts.example.org"}
+	want := map[string]string{
+		"SITE_IMAGES_URL": "http://images.example.org/nautikon", // the release adds the slash
+		"SITE_NTFY_URL":   "https://alerts.example.org",
+		"SITE_ALERTS_URL": "http://192.0.2.12:9095", // without a gateway, the keeper has the watchdog
+		"SITE_UNSEAL_URL": "https://192.0.2.12:8200",
+	}
+	got := Variables(s)
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("%s is %q, want %q", name, got[name], value)
+		}
+	}
+	s.Services.Existing["watchdog"] = "https://watchdog.example.org"
+	if got := Variables(s)["SITE_ALERTS_URL"]; got != "https://watchdog.example.org" {
+		t.Errorf("got %q", got)
+	}
+}
+
 // A release that needs the value must be refused, not get an empty one.
 func TestWhatASiteDoesNotHaveIsNoVariable(t *testing.T) {
 	s := example(t)
 	s.Network.Storage.Network = site.Network{}
-	s.Services.Keeper = site.Address{}
 	got := Variables(s)
-	for _, name := range []string{"SITE_STORAGE_NETWORK", "SITE_STORAGE_NETWORK_PODS_FIRST", "SITE_STORAGE_NETWORK_FIXED", "SITE_KEEPER"} {
+	for _, name := range []string{"SITE_STORAGE_NETWORK", "SITE_STORAGE_NETWORK_PODS_FIRST", "SITE_STORAGE_NETWORK_FIXED"} {
 		if value, ok := got[name]; ok {
 			t.Errorf("%s is %q", name, value)
 		}

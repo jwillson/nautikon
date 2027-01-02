@@ -151,6 +151,10 @@ var (
 	keeperServices  = []Service{"unseal", "alerts"}
 )
 
+// watchdog notices when the clusters stop sending alerts. Either machine can
+// run it.
+const watchdog Service = "watchdog"
+
 // mistake is something in the site file that is wrong.
 type mistake struct {
 	line int
