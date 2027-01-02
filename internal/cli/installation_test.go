@@ -1,13 +1,18 @@
 package cli
 
 import (
+	"maps"
+	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jwillson/nautikon/internal/cluster/clustertest"
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
+	"github.com/jwillson/nautikon/internal/kube"
 	program "github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/secrets"
 )
@@ -32,22 +37,89 @@ func TestRealInstallation(t *testing.T) {
 		}
 	}()
 
-	release := clustertest.PublicRelease(t, "../../test/release")
-	if _, err := h.show(os.Stdout, h.apply("--release", release)...); err != nil {
+	// Nobody knows when somebody stops it.
+	apply := h.apply("--release", clustertest.PublicRelease(t, "../../test/release"))
+	for range 6 {
+		if _, killed, err := h.stopped(time.Minute+rand.N(4*time.Minute), apply); err != nil {
+			t.Fatal(err)
+		} else if !killed {
+			break
+		}
+	}
+	if _, err := h.show(os.Stdout, apply...); err != nil {
 		t.Fatal(err)
 	}
 	if machines := h.must("virsh", "--connect", "qemu:///system", "list", "--all", "--name"); strings.Contains(machines, h.site().Temporary().Machines[0].Name) {
 		t.Errorf("the temporary cluster is still there: %s", machines)
 	}
 	t.Log(h.kubectl("get", "nodes,pods", "--all-namespaces", "--output=wide"))
-	started := h.kubectl("get", "nodes", "--output=jsonpath={.items[*].status.nodeInfo.bootID}")
-	out, err := h.show(os.Stdout, h.apply()...)
-	if err != nil || strings.Contains(out, "missing") {
-		t.Errorf("the second time, something is missing: %v", err)
+	switched, started := h.switched(), h.started()
+	nothing := func() {
+		t.Helper()
+		out, err := h.show(os.Stdout, h.apply()...)
+		if err != nil || strings.Contains(out, "missing") {
+			t.Errorf("something is missing: %v", err)
+		}
 	}
-	if now := h.kubectl("get", "nodes", "--output=jsonpath={.items[*].status.nodeInfo.bootID}"); now != started {
-		t.Errorf("a machine has started again: %s, and before %s", now, started)
+	nothing()
+	if now := h.started(); now != started {
+		t.Errorf("management-0 has started again: %s, and before %s", now, started)
 	}
+
+	// Then the power goes. Only the keeper needs nautikon to go on.
+	cut := time.Now()
+	names := append(slices.Collect(maps.Keys(realMachines)), "management-0")
+	for _, name := range names {
+		h.virsh("destroy", name)
+	}
+	for _, name := range names {
+		h.virsh("start", name)
+	}
+	if out, err := h.show(os.Stdout, h.apply()...); err != nil || strings.Count(out, "made     ") != 1 || !strings.Contains(out, "made     unseal on small-keeper") {
+		t.Errorf("after the power cut: %v", err)
+	}
+	h.runs(cut)
+	nothing()
+	if now := h.switched(); now != switched {
+		t.Errorf("since the hand-over, somebody has switched a machine:\n%s", strings.TrimPrefix(now, switched))
+	}
+}
+
+// switched returns what the power control has done so far.
+func (h realHost) switched() string {
+	h.Helper()
+	return h.must("bash", "-c", "sudo journalctl --no-pager --output=cat _SYSTEMD_USER_UNIT=nautikon-small-power.service | grep 'switches\\|from the network' || true")
+}
+
+// started returns the ID that the machine of the management cluster has got when it started.
+func (h realHost) started() string {
+	h.Helper()
+	return h.kubectl("get", "node", "management-0", "--output=jsonpath={.status.nodeInfo.bootID}")
+}
+
+// runs waits until all pods of the management cluster run again that have stopped at some moment.
+func (h realHost) runs(stopped time.Time) {
+	h.Helper()
+	var late []string
+	for end := time.Now().Add(10 * time.Minute); time.Now().Before(end); time.Sleep(5 * time.Second) {
+		pods, err := kube.Parse(h.kubectl("get", "pods", "--all-namespaces", "--output=yaml"))
+		if err != nil {
+			h.Fatal(err)
+		}
+		late = nil
+		for _, pod := range kube.List(pods[0], "items") {
+			for _, c := range kube.List(pod, "status", "containerStatuses") {
+				since, err := time.Parse(time.RFC3339, kube.Text(c, "state", "running", "startedAt"))
+				if err != nil || since.Before(stopped) || kube.At(c, "ready") != true {
+					late = append(late, kube.Text(pod, "metadata", "name")+"/"+kube.Text(c, "name"))
+				}
+			}
+		}
+		if len(late) == 0 {
+			return
+		}
+	}
+	h.Errorf("10 minutes after the power cut, these don't run: %q", late)
 }
 
 // kubeconfig returns the file that lets kubectl into the management cluster.

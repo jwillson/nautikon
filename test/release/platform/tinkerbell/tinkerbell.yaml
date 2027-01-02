@@ -22,14 +22,15 @@ spec:
       images:
       - {name: nginx, newName: public.ecr.aws/docker/library/nginx}
       - {name: bash, newName: public.ecr.aws/docker/library/bash}
-      # It is ready when it has all that the machines load. That is the last thing which the script makes.
+      # It is ready when its script has checked and unpacked all that the machines load. Then the script
+      # sleeps. Without this, a machine could get half of a file, also after a restart.
       patches:
       - target: {kind: Deployment, name: hookos}
         patch: |
           apiVersion: apps/v1
           kind: Deployment
           metadata: {name: hookos}
-          spec: {template: {spec: {containers: [{name: download-hook, readinessProbe: {periodSeconds: 5, exec: {command: [test, -e, /output/vmlinuz-x86_64]}}}]}}}
+          spec: {template: {spec: {containers: [{name: download-hook, readinessProbe: {periodSeconds: 5, exec: {command: [pidof, sleep]}}}]}}}
   values:
     publicIP: ${SITE_MANAGEMENT_ADDRESS_BOOT}
     artifactsFileServer: http://${SITE_MANAGEMENT_ADDRESS_FILES}:7173
@@ -40,5 +41,5 @@ spec:
         smee: {dhcpMode: proxy}
       init: {sourceInterface: enp1s0}
     optional:
-      hookos: {arch: x86_64, kernelVersion: '6.6'}
+      hookos: {arch: x86_64, kernelVersion: '6.6', persistence: {existingClaim: hookos}}
       kubevip: {enabled: true}

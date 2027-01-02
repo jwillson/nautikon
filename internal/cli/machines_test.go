@@ -116,6 +116,17 @@ func (h realHost) show(to io.Writer, args ...string) (string, error) {
 	return out.String(), err
 }
 
+// stopped runs nautikon, and kills it after some time. It says whether nautikon was still at it.
+func (h realHost) stopped(after time.Duration, nautikon []string) (out string, killed bool, err error) {
+	out, err = h.run(append([]string{"timeout", "--signal=KILL", fmt.Sprintf("%.1f", after.Seconds())}, nautikon...)...)
+	h.Logf("killed after %s:\n%s", after, out)
+	// The number depends on who wrote timeout. -1 means that it killed itself too.
+	if exit, ok := errors.AsType[*program.ExitError](err); ok && slices.Contains([]int{124, 137, -1}, exit.Code) {
+		return out, true, nil
+	}
+	return out, false, err
+}
+
 func (h realHost) must(args ...string) string {
 	h.Helper()
 	out, err := h.run(args...)
@@ -357,11 +368,8 @@ func TestRealMachines(t *testing.T) {
 	// Nobody knows when the power goes.
 	withRelease := h.apply("--release", smallRelease(t))
 	for range 8 {
-		after := fmt.Sprintf("%.1f", 1+rand.Float64()*40)
-		out, err := h.run(append([]string{"timeout", "--signal=KILL", after}, withRelease...)...)
-		t.Logf("killed after %s seconds:\n%s", after, out)
-		// The number depends on who wrote timeout. -1 means that it killed itself too.
-		if exit, ok := errors.AsType[*program.ExitError](err); !strings.Contains(out, noKoptes) && (!ok || !slices.Contains([]int{124, 137, -1}, exit.Code)) {
+		out, killed, err := h.stopped(time.Second+rand.N(40*time.Second), withRelease)
+		if !killed && !strings.Contains(out, noKoptes) {
 			t.Fatal(err)
 		}
 		var started []string // those whose first start is over

@@ -1,0 +1,19 @@
+# What the machines start from the network lies here. The chart would put it into /tmp, which Ubuntu
+# has in memory.
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: hookos}
+spec:
+  accessModes: [ReadWriteOnce]
+  capacity: {storage: 2Gi}
+  claimRef: {namespace: tinkerbell, name: hookos}
+  hostPath: {path: /var/lib/hookos, type: DirectoryOrCreate}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: hookos, namespace: tinkerbell}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+  storageClassName: ''
+  volumeName: hookos

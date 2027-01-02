@@ -119,6 +119,23 @@ jobs:
           NAUTIKON_TEST_CONTROLLERS: 'yes'
         run: go test -v -timeout 10m -run TestRealControllers ./internal/install
 
+  installation:
+    # All of it with real virtual machines: Cluster API and Tinkerbell install the management
+    # cluster, and it takes over itself. Only koptes and ktistes have stand-ins.
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: test/host.sh
+      - name: test
+        # sg: the user is in the group libvirt only since the last step.
+        env:
+          NAUTIKON_TEST_INSTALLATION: 'yes'
+        run: sg libvirt -c "$(which go) test -v -timeout 75m -run TestRealInstallation ./internal/cli"
+
   vulnerabilities:
     # Known security holes in what the program uses. Weekly, because new ones
     # are found without any change here.
@@ -136,7 +153,7 @@ jobs:
   report:
     # Nobody watches the weekly run, so a failure opens an issue.
     if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    needs: [go, machines, cluster, controllers, vulnerabilities]
+    needs: [go, machines, cluster, controllers, installation, vulnerabilities]
     runs-on: ubuntu-latest
     permissions:
       issues: write
