@@ -2,12 +2,14 @@ package secrets
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -15,16 +17,59 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"go.yaml.in/yaml/v4"
 
 	"github.com/jwillson/nautikon/internal/run"
+	"github.com/jwillson/nautikon/internal/site"
 )
 
-// made returns a new folder with the secrets of a site.
-func made(t *testing.T) string {
+// example is the site of the example, with what a test changes.
+func example(t *testing.T, change ...func(*site.Site)) *site.Site {
+	t.Helper()
+	s, err := site.Read("../site/example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range change {
+		f(s)
+	}
+	return s
+}
+
+// first is a folder with the secrets of the example. To make one takes a while.
+var first = sync.OnceValues(func() (dir string, err error) {
+	s, err := site.Read("../site/example.yaml")
+	if err != nil {
+		return "", err
+	}
+	parent, err := os.MkdirTemp("", "nautikon-")
+	if err != nil {
+		return "", err
+	}
+	dir = filepath.Join(parent, "secrets")
+	_, err = Make(context.Background(), dir, s)
+	return dir, err
+})
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if dir, err := first(); err == nil {
+		err = os.RemoveAll(filepath.Dir(dir))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+// made returns a folder with the secrets of the example: a copy of the first one, or a
+// new one if the test changes the site.
+func made(t *testing.T, change ...func(*site.Site)) string {
 	t.Helper()
 	if err := run.Run(t.Context(), run.Cmd{Args: []string{"sops", "--version"}}); errors.Is(err, run.ErrNotFound) {
 		if os.Getenv("CI") != "" {
@@ -33,7 +78,17 @@ func made(t *testing.T) string {
 		t.Skip("there is no sops here")
 	}
 	dir := filepath.Join(t.TempDir(), "secrets")
-	if _, err := Make(t.Context(), dir, "example"); err != nil {
+	if len(change) == 0 {
+		from, err := first()
+		if err == nil {
+			err = run.Run(t.Context(), run.Cmd{Args: []string{"cp", "--archive", from, dir}})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	if _, err := Make(t.Context(), dir, example(t, change...)); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -81,6 +136,7 @@ func decrypt(t *testing.T, dir, name, cluster string) (secret, error) {
 }
 
 func TestTheStorageClusterCanReadItsSecrets(t *testing.T) {
+	t.Parallel()
 	dir := made(t)
 	tests := []struct {
 		file, namespace, name, kind string
@@ -125,6 +181,7 @@ func TestTheStorageClusterCanReadItsSecrets(t *testing.T) {
 }
 
 func TestTheStorageCA(t *testing.T) {
+	t.Parallel()
 	dir := made(t)
 	got, err := decrypt(t, dir, "site/storage/san-ca.sops.yaml", "storage")
 	if err != nil {
@@ -158,6 +215,7 @@ func TestTheStorageCA(t *testing.T) {
 }
 
 func TestOnlyTheOwnerCanReadTheFolder(t *testing.T) {
+	t.Parallel()
 	dir := made(t)
 	if got := content(t, dir)[".gitignore"]; !strings.HasSuffix(got, "\n*\n") {
 		t.Errorf(".gitignore is %q", got)
@@ -174,12 +232,13 @@ func TestOnlyTheOwnerCanReadTheFolder(t *testing.T) {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Make(t.Context(), dir, "example"); err == nil || !strings.Contains(err.Error(), "others can read") {
+	if _, err := Make(t.Context(), dir, example(t)); err == nil || !strings.Contains(err.Error(), "others can read") {
 		t.Errorf("got %v", err)
 	}
 }
 
 func TestEachMachineAndClusterHasAnSSHKey(t *testing.T) {
+	t.Parallel()
 	dir := made(t)
 	public := map[string]bool{}
 	for _, name := range []string{"login", "gateway", "keeper", "management", "storage", "platform"} {
@@ -207,6 +266,7 @@ func TestEachMachineAndClusterHasAnSSHKey(t *testing.T) {
 }
 
 func TestTheSSHKeysOfAnotherSite(t *testing.T) {
+	t.Parallel()
 	if _, err := SSH(made(t), "other", "login"); err == nil || !strings.Contains(err.Error(), "belongs to the site example, not to other") {
 		t.Errorf("got %v", err)
 	}
@@ -216,6 +276,7 @@ func TestTheSSHKeysOfAnotherSite(t *testing.T) {
 }
 
 func TestAnSSHKeyThatIsNone(t *testing.T) {
+	t.Parallel()
 	dir := made(t)
 	path := filepath.Join(dir, "keys", "login.ssh")
 	if err := os.WriteFile(path, []byte("hunter2"), 0o600); err != nil {
@@ -234,9 +295,10 @@ func TestAnSSHKeyThatIsNone(t *testing.T) {
 }
 
 func TestMakeKeepsWhatIsThere(t *testing.T) {
+	t.Parallel()
 	dir := made(t)
 	before := content(t, dir)
-	names, err := Make(t.Context(), dir, "example")
+	names, err := Make(t.Context(), dir, example(t))
 	if err != nil || len(names) != 0 {
 		t.Errorf("made %v, %v", names, err)
 	}
@@ -249,7 +311,7 @@ func TestMakeKeepsWhatIsThere(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, name)); err != nil {
 		t.Fatal(err)
 	}
-	if names, err = Make(t.Context(), dir, "example"); err != nil || !slices.Equal(names, []string{name}) {
+	if names, err = Make(t.Context(), dir, example(t)); err != nil || !slices.Equal(names, []string{name}) {
 		t.Errorf("made %v, %v", names, err)
 	}
 	after := content(t, dir)
@@ -262,17 +324,20 @@ func TestMakeKeepsWhatIsThere(t *testing.T) {
 
 // What is lost can't be made again: a new one wouldn't fit a running site.
 func TestHalfOfAPairIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ lost, want string }{
 		{"keys/storage.agekey", "keys/storage.agekey is missing, and only it can decrypt site/storage/san-ca.sops.yaml"},
 		{"site/storage/san-ca.crt", "site/storage/san-ca.crt is missing, and it belongs to site/storage/san-ca.sops.yaml"},
 		{"site/storage/san-ca.sops.yaml", "site/storage/san-ca.sops.yaml is missing, and it belongs to site/storage/san-ca.crt"},
+		{"keys/unsealer.yaml", "keys/unsealer.yaml is missing, and it belongs to site/platform/unsealer-token.sops.yaml"},
+		{"keys/keeper-ca.pem", "keys/keeper-ca.pem is missing, and it belongs to site/platform/unsealer-ca.crt"},
 	} {
 		dir := made(t)
 		if err := os.Remove(filepath.Join(dir, test.lost)); err != nil {
 			t.Fatal(err)
 		}
 		before := content(t, dir)
-		if _, err := Make(t.Context(), dir, "example"); err == nil || !strings.Contains(err.Error(), test.want) {
+		if _, err := Make(t.Context(), dir, example(t)); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("got %v, want %s", err, test.want)
 		}
 		if !maps.Equal(content(t, dir), before) {
@@ -282,8 +347,9 @@ func TestHalfOfAPairIsRefused(t *testing.T) {
 }
 
 func TestTheFolderOfAnotherSite(t *testing.T) {
+	t.Parallel()
 	dir := made(t)
-	if _, err := Make(t.Context(), dir, "second"); err == nil || !strings.Contains(err.Error(), "belongs to the site example, not to second") {
+	if _, err := Make(t.Context(), dir, example(t, func(s *site.Site) { s.Name = "second" })); err == nil || !strings.Contains(err.Error(), "belongs to the site example, not to second") {
 		t.Errorf("got %v", err)
 	}
 	if _, err := Read(dir, "second"); err == nil || !strings.Contains(err.Error(), "belongs to the site example, not to second") {
@@ -292,6 +358,7 @@ func TestTheFolderOfAnotherSite(t *testing.T) {
 }
 
 func TestAFolderWithSomethingElse(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -299,7 +366,7 @@ func TestAFolderWithSomethingElse(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Make(t.Context(), dir, "example"); err == nil || !strings.Contains(err.Error(), "is not a folder that nautikon made for secrets") {
+	if _, err := Make(t.Context(), dir, example(t)); err == nil || !strings.Contains(err.Error(), "is not a folder that nautikon made for secrets") {
 		t.Errorf("got %v", err)
 	}
 	if got := content(t, dir); len(got) != 1 {
@@ -311,21 +378,36 @@ func TestAFolderWithSomethingElse(t *testing.T) {
 func TestTheEnvironmentAddsNoReader(t *testing.T) {
 	t.Setenv("SOPS_AGE_RECIPIENTS", "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p")
 	t.Setenv("SOPS_PGP_FP", "85D77543B3D624B63CEA9E6DBC17301B491B3F21")
-	dir := made(t)
+	dir := made(t, func(*site.Site) {}) // a new one
 	for name, text := range content(t, dir) {
-		if strings.HasSuffix(name, ".sops.yaml") && (strings.Count(text, "recipient:") != 1 || strings.Contains(text, "pgp")) {
-			t.Errorf("%s has other readers", name)
+		if !strings.HasSuffix(name, ".sops.yaml") {
+			continue
+		}
+		var file struct {
+			SOPS map[string]any `yaml:"sops"`
+		}
+		if err := yaml.Load([]byte(text), &file); err != nil {
+			t.Fatal(err)
+		}
+		for kind, readers := range file.SOPS {
+			if list, ok := readers.([]any); ok && (kind != "age" || len(list) != 1) {
+				t.Errorf("%s has %d readers of the kind %s", name, len(list), kind)
+			}
+		}
+		if file.SOPS["age"] == nil {
+			t.Errorf("nobody can read %s", name)
 		}
 	}
 }
 
 func TestReadGivesOnlyWhatGoesIntoTheRepository(t *testing.T) {
+	t.Parallel()
 	dir := made(t)
 	got, err := Read(dir, "example")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"site/storage/consumers.sops.yaml", "site/storage/rustfs-root.sops.yaml", "site/storage/san-ca.crt", "site/storage/san-ca.sops.yaml"}
+	want := []string{"site/platform/unsealer-ca.crt", "site/platform/unsealer-token.sops.yaml", "site/storage/consumers.sops.yaml", "site/storage/rustfs-root.sops.yaml", "site/storage/san-ca.crt", "site/storage/san-ca.sops.yaml"}
 	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
 		t.Errorf("got %v", names)
 	}
@@ -337,6 +419,7 @@ func TestReadGivesOnlyWhatGoesIntoTheRepository(t *testing.T) {
 }
 
 func TestReadRefusesWhatEverybodyWouldSee(t *testing.T) {
+	t.Parallel()
 	const plain = "apiVersion: v1\nkind: Secret\nstringData: {token: hunter2}\n"
 	for _, test := range []struct{ name, text, want string }{
 		{"site/platform/unsealer-token.sops.yaml", plain, "is not encrypted"},
@@ -367,7 +450,7 @@ func TestReadRefusesWhatEverybodyWouldSee(t *testing.T) {
 func TestWithoutSops(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	dir := filepath.Join(t.TempDir(), "secrets")
-	if _, err := Make(t.Context(), dir, "example"); err == nil || !strings.Contains(err.Error(), "https://github.com/getsops/sops") {
+	if _, err := Make(t.Context(), dir, example(t)); err == nil || !strings.Contains(err.Error(), "https://github.com/getsops/sops") {
 		t.Errorf("got %v", err)
 	}
 	if _, err := os.Stat(dir); err == nil {

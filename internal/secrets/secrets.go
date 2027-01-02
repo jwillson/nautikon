@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/jwillson/nautikon/internal/run"
+	"github.com/jwillson/nautikon/internal/site"
 )
 
 // owner is the file with the name of the site that the folder belongs to.
@@ -36,68 +38,34 @@ const (
 // encrypted are the files that a cluster decrypts, by their cluster.
 var encrypted = map[string][]string{
 	"storage":  {caSecret, "site/storage/rustfs-root.sops.yaml", "site/storage/consumers.sops.yaml"},
-	"platform": {"site/platform/unsealer-token.sops.yaml"},
+	"platform": {platformToken},
 }
 
 // public are the files that everybody may read, and what they have to be.
 var public = map[string]string{
 	caPublic:                        "CERTIFICATE",
-	"site/platform/unsealer-ca.crt": "CERTIFICATE",
+	platformCA:                      "CERTIFICATE",
 	"site/management/bmc-ca.crt":    "CERTIFICATE",
 	"site/platform/site-cosign.pub": "PUBLIC KEY",
 }
 
 // Make writes the secrets that the folder doesn't have yet, and returns their
 // names. It never changes one that is there.
-func Make(ctx context.Context, dir, site string) ([]string, error) {
-	isNew, err := open(dir, site)
+func Make(ctx context.Context, dir string, s *site.Site) ([]string, error) {
+	isNew, err := open(dir, s.Name)
 	if err != nil {
 		return nil, err
 	}
-	there := func(name string) bool {
-		_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
-		return err == nil
-	}
+	m := maker{dir, s, map[string][]byte{}, map[string]string{}}
 	if !isNew {
-		if err := complete(there); err != nil {
+		if err := m.complete(); err != nil {
 			return nil, err
 		}
 	}
-
 	// Everything is made before the first file is written.
-	files := map[string][]byte{}
-	recipients := map[string]string{}
-	for cluster := range encrypted {
-		name := keyFile(cluster)
-		if there(name) {
-			recipients[cluster], err = recipient(filepath.Join(dir, filepath.FromSlash(name)))
-		} else {
-			files[name], recipients[cluster], err = newKey(cluster, site)
-		}
-		if err != nil {
+	for _, part := range []func(context.Context) error{m.clusters, m.ssh, m.storage, m.keeper} {
+		if err := part(ctx); err != nil {
 			return nil, err
-		}
-	}
-	for name, purpose := range sshKeys {
-		if !there(sshFile(name)) {
-			if files[sshFile(name)], err = newSSHKey(fmt.Sprintf(purpose, site)); err != nil {
-				return nil, err
-			}
-		}
-	}
-	for name, generate := range generators {
-		if there(name) {
-			continue
-		}
-		secret, err := generate(site)
-		if err != nil {
-			return nil, err
-		}
-		if files[name], err = encrypt(ctx, name, secret, recipients["storage"]); err != nil {
-			return nil, err
-		}
-		if name == caSecret {
-			files[caPublic] = []byte(secret.Data["tls.crt"])
 		}
 	}
 
@@ -107,22 +75,85 @@ func Make(ctx context.Context, dir, site string) ([]string, error) {
 		}
 		for name, text := range map[string]string{
 			".gitignore": "# The keys in this folder must never get into git.\n*\n",
-			owner:        site + "\n",
+			owner:        s.Name + "\n",
 		} {
 			if err := write(dir, name, []byte(text)); err != nil {
 				return nil, err
 			}
 		}
 	}
-	var made []string
-	for name, data := range files {
-		if err := write(dir, name, data); err != nil {
+	// The keys come first. What is made from them can be made again.
+	made := slices.Sorted(maps.Keys(m.files))
+	for _, name := range made {
+		if err := write(dir, name, m.files[name]); err != nil {
 			return nil, err
 		}
-		made = append(made, name)
 	}
-	slices.Sort(made)
 	return made, nil
+}
+
+// maker collects the files that a folder lacks.
+type maker struct {
+	dir        string
+	site       *site.Site
+	files      map[string][]byte
+	recipients map[string]string // who can read what nautikon encrypts for a cluster
+}
+
+func (m *maker) there(name string) bool {
+	_, err := os.Lstat(filepath.Join(m.dir, filepath.FromSlash(name)))
+	return err == nil
+}
+
+// get returns a file of the folder, or makes it.
+func (m *maker) get(name string, generate func() ([]byte, error)) ([]byte, error) {
+	if m.there(name) {
+		return os.ReadFile(filepath.Join(m.dir, filepath.FromSlash(name)))
+	}
+	data, err := generate()
+	m.files[name] = data
+	return data, err
+}
+
+func (m *maker) clusters(context.Context) error {
+	for cluster := range encrypted {
+		name := keyFile(cluster)
+		key, err := m.get(name, func() ([]byte, error) { return newKey(cluster, m.site.Name) })
+		if err != nil {
+			return err
+		}
+		if m.recipients[cluster], err = recipient(filepath.Join(m.dir, filepath.FromSlash(name)), key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *maker) ssh(context.Context) error {
+	for name, purpose := range sshKeys {
+		if _, err := m.get(sshFile(name), func() ([]byte, error) { return newSSHKey(fmt.Sprintf(purpose, m.site.Name)) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *maker) storage(ctx context.Context) error {
+	for name, generate := range generators {
+		if _, err := m.get(name, func() ([]byte, error) {
+			secret, err := generate(m.site.Name)
+			if err != nil {
+				return nil, err
+			}
+			if name == caSecret {
+				m.files[caPublic] = []byte(secret.Data["tls.crt"])
+			}
+			return encrypt(ctx, name, secret, m.recipients["storage"])
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func keyFile(cluster string) string { return "keys/" + cluster + ".agekey" }
@@ -158,40 +189,38 @@ func open(dir, site string) (isNew bool, err error) {
 }
 
 // complete refuses a folder that has lost something which can't be made again.
-func complete(there func(string) bool) error {
+func (m *maker) complete() error {
 	const advice = "take it from the backup, because a new one wouldn't fit a site that is running"
 	for cluster, names := range encrypted {
 		for _, name := range names {
-			if key := keyFile(cluster); there(name) && !there(key) {
+			if key := keyFile(cluster); m.there(name) && !m.there(key) {
 				return fmt.Errorf("%s is missing, and only it can decrypt %s: %s", key, name, advice)
 			}
 		}
 	}
-	for _, pair := range [][2]string{{caPublic, caSecret}, {caSecret, caPublic}} {
-		if !there(pair[0]) && there(pair[1]) {
+	pairs := [][2]string{{caPublic, caSecret}, {caSecret, caPublic}}
+	if m.site.Runs("unseal") {
+		pairs = append(pairs, [2]string{unsealerFile, platformToken}, [2]string{keeperCA, platformCA})
+	}
+	for _, pair := range pairs {
+		if !m.there(pair[0]) && m.there(pair[1]) {
 			return fmt.Errorf("%s is missing, and it belongs to %s: %s", pair[0], pair[1], advice)
 		}
 	}
 	return nil
 }
 
-func newKey(cluster, site string) (file []byte, recipient string, err error) {
+func newKey(cluster, site string) ([]byte, error) {
 	// A kind of key that holds against quantum computers too: git keeps every
 	// old file, and so does whoever copies it.
 	key, err := age.GenerateHybridIdentity()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	recipient = key.Recipient().String()
-	text := fmt.Sprintf("# The key with which the %s cluster of %s reads its secrets.\n# public key: %s\n%s\n", cluster, site, recipient, key)
-	return []byte(text), recipient, nil
+	return fmt.Appendf(nil, "# The key with which the %s cluster of %s reads its secrets.\n# public key: %s\n%s\n", cluster, site, key.Recipient(), key), nil
 }
 
-func recipient(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
+func recipient(path string, data []byte) (string, error) {
 	keys, err := age.ParseIdentities(bytes.NewReader(data))
 	if err != nil || len(keys) != 1 {
 		// Without the error: it could show the key.
@@ -261,6 +290,18 @@ func has(dir, site string) error {
 		return fmt.Errorf("%s has no secrets yet: make them with nautikon secrets", dir)
 	}
 	return err
+}
+
+// load returns a file that Make made.
+func load(dir, site, name string) ([]byte, error) {
+	if err := has(dir, site); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+	if errors.Is(err, fs.ErrNotExist) { // the folder can be older than this kind of file
+		err = fmt.Errorf("%w. nautikon secrets makes what is missing", err)
+	}
+	return data, err
 }
 
 // Read returns the files for the site's git repository, which everybody who

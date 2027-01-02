@@ -9,7 +9,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"net"
 	"time"
+
+	"github.com/jwillson/nautikon/internal/site"
 )
 
 // secret is a Secret of Kubernetes before it is encrypted.
@@ -33,7 +36,7 @@ func newSecret(namespace, name, kind string, data map[string]string) secret {
 // generators make the secrets that depend on nothing else. All of them belong
 // to the storage cluster.
 var generators = map[string]func(site string) (secret, error){
-	caSecret: newCA,
+	caSecret: newStorageCA,
 	"site/storage/rustfs-root.sops.yaml": func(string) (secret, error) {
 		return newSecret("san-object", "rustfs-root", "Opaque", map[string]string{
 			"RUSTFS_ACCESS_KEY": accessKey(), "RUSTFS_SECRET_KEY": secretKey(),
@@ -57,15 +60,17 @@ func random(n int) []byte {
 	return data
 }
 
-// newCA makes a CA that can sign certificates of servers, and no other CA.
-func newCA(site string) (secret, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return secret{}, err
-	}
+func newStorageCA(site string) (secret, error) {
+	certificate, key, err := newCA(site+" storage CA", nil)
+	return newSecret("cert-manager", "san-ca", "kubernetes.io/tls", map[string]string{"tls.crt": string(certificate), "tls.key": string(key)}), err
+}
+
+// newCA makes a CA that can sign certificates of servers, and no other CA. With limits,
+// it can sign those of the site alone.
+func newCA(name string, limits *site.Site) (certificate, key []byte, err error) {
 	now := time.Now()
 	template := &x509.Certificate{
-		Subject:               pkix.Name{CommonName: site + " storage CA"},
+		Subject:               pkix.Name{CommonName: name},
 		NotBefore:             now.Add(-time.Hour), // for a clock that is a little behind
 		NotAfter:              now.AddDate(10, 0, 0),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -73,16 +78,28 @@ func newCA(site string) (secret, error) {
 		IsCA:                  true,
 		MaxPathLenZero:        true,
 	}
-	certificate, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
-	if err != nil {
-		return secret{}, err
+	if limits != nil {
+		network := limits.Network.Machines
+		template.PermittedDNSDomainsCritical = true
+		template.PermittedDNSDomains = []string{limits.Zone}
+		template.PermittedIPRanges = []*net.IPNet{{IP: network.Addr().AsSlice(), Mask: net.CIDRMask(network.Bits(), 32)}}
 	}
-	private, err := x509.MarshalPKCS8PrivateKey(key)
+	return sign(template, nil, nil)
+}
+
+// sign makes a key and the certificate for it. Without a CA, it signs itself.
+func sign(template, ca *x509.Certificate, by any) (certificate, key []byte, err error) {
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return secret{}, err
+		return nil, nil, err
 	}
-	return newSecret("cert-manager", "san-ca", "kubernetes.io/tls", map[string]string{
-		"tls.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate})),
-		"tls.key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})),
-	}), nil
+	if ca == nil {
+		ca, by = template, private
+	}
+	certificate, err = x509.CreateCertificate(rand.Reader, template, ca, private.Public(), by)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err = x509.MarshalPKCS8PrivateKey(private)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), err
 }
