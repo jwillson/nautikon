@@ -1,0 +1,38 @@
+# Open OnDemand, the web portal for Slurm. Its developers publish packages, but no image for production.
+#
+# The base is Slinky's login image. It brings the Slurm commands, sackd (which gets Slurm's configuration from the
+# controller) and a supervisor that runs everything in /etc/supervisor/conf.d.
+FROM ghcr.io/slinkyproject/login:26.05.7-ubuntu26.04@sha256:23675791a87c5a9170ebe6ea36a76d3d5c78f6fdb8da154d9fe7156a365829ac
+
+# The package source of Open OnDemand, with the keys that its packages are signed with.
+ADD --checksum=sha256:36befd6269c6dc1a58d5c307277c6d73bbcebe58af42fc98709aea159091af85 \
+    https://apt.osc.edu/ondemand/4.2/ondemand-release-web_4.2.0-resolute_all.deb /tmp/source.deb
+
+RUN export DEBIAN_FRONTEND=noninteractive \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates /tmp/source.deb \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ondemand=4.2.6 libapache2-mod-auth-openidc \
+ && rm -rf /var/lib/apt/lists/* /tmp/source.deb
+
+# Only the portal, on port 8080. Whatever stands in front of it does TLS.
+RUN a2enmod -q auth_openidc \
+ && a2dissite -q 000-default \
+ && a2ensite -q ood-portal \
+ && echo 'Listen 8080' > /etc/apache2/ports.conf
+
+# This is no login machine: no ssh, and no accounts from a directory. sackd runs as root, because Slurm's key is
+# mounted for root only.
+RUN cd /etc/supervisor/conf.d \
+ && rm sshd.conf sssd.conf \
+ && sed -i '/^user=slurm$/d' sackd.conf
+COPY portal.conf /etc/supervisor/conf.d/
+COPY configure.sh /usr/local/entrypoint.d/
+
+LABEL org.opencontainers.image.title="Open OnDemand" \
+      org.opencontainers.image.description="Open OnDemand 4.2.6, the web portal for Slurm, with the commands of Slurm 26.05.7" \
+      org.opencontainers.image.source="https://github.com/jwillson/nautikon" \
+      org.opencontainers.image.documentation="https://github.com/jwillson/nautikon/tree/main/images/open-ondemand" \
+      org.opencontainers.image.vendor="nautikon" \
+      org.opencontainers.image.version="4.2.6-slurm26.05.7"
+EXPOSE 8080
