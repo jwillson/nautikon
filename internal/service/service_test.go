@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -133,6 +134,52 @@ func TestServices(t *testing.T) {
 		// What is left of a package is not the package.
 		w.run("dpkg --remove dnsmasq-base")
 		w.want(s, "the package dnsmasq-base is not installed")
+	})
+
+	// The power went while packages were being installed.
+	t.Run("half of a package", func(t *testing.T) {
+		w := world{t, w.Machine}
+		w.run("dpkg-query --status tar >/var/lib/dpkg/updates/0000")
+		s := service.Service{Name: "names", Packages: []string{"dnsmasq-base"}}
+		w.make(s)
+		w.want(s, "")
+	})
+
+	t.Run("a file of the host", func(t *testing.T) {
+		w := world{t, w.Machine}
+		path := filepath.Join(t.TempDir(), "program")
+		write := func(text string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(strings.Repeat("large ", 5<<20))
+		s := service.Service{Name: "program", Files: []service.File{
+			{Path: "/usr/local/bin/program", Mode: 0o755, From: path}, {Path: "/etc/nautikon/program", Data: []byte("small\n")},
+		}}
+		w.want(s, "/usr/local/bin/program is not there, or not as it has to be")
+		w.make(s)
+		w.want(s, "")
+		if got := w.run("stat -c '%a %s' /usr/local/bin/program; cat /etc/nautikon/program"); got != "755 31457280\nsmall\n" {
+			t.Errorf("got %s", got)
+		}
+		write("another one")
+		w.want(s, "/usr/local/bin/program is not there, or not as it has to be")
+		w.make(s)
+		w.want(s, "")
+		if got := w.run("cat /usr/local/bin/program"); got != "another one" {
+			t.Errorf("got %s", got)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Missing(t.Context(), w.Machine.Machine); err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("got %v", err)
+		}
+		if err := s.Make(t.Context(), w.Machine.Machine); err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("got %v", err)
+		}
 	})
 
 	t.Run("it does not work", func(t *testing.T) {

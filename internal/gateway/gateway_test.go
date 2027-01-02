@@ -353,7 +353,7 @@ func TestChangesOfTheGateway(t *testing.T) {
 			{"systemctl stop nautikon-dnsmasq", "dhcp and dns"},
 			{"systemctl stop chrony", "time"},
 			{"systemctl stop nautikon-images", "images"},
-			{"rm -r /srv/git/gitops.git", "git"},
+			{"rm -r /srv/git/gitops.git; mkdir /srv/git/new", "git"}, // and a run was killed while it made one
 			{"userdel --remove admin", "access"},
 		} {
 			w.in(remotetest.Gateway, test.broken)
@@ -361,8 +361,33 @@ func TestChangesOfTheGateway(t *testing.T) {
 			w.want("made after "+test.broken, made, test.service)
 		}
 		w.want("made in the end", w.setUp(g))
+		if got := w.in(remotetest.Gateway, "ls /srv/git"); got != "gitops.git" {
+			t.Errorf("there is %q", got)
+		}
 		w.want("a machine still reaches", w.reach(remotetest.Behind, "198.51.100.7", "10.0.0.0"), "198.51.100.7")
 	})
+}
+
+// nautikon says so, and doesn't throw away what could be somebody's work.
+func TestABrokenRepository(t *testing.T) {
+	w, g := start(t)
+	w.setUp(g)
+	w.in(remotetest.Gateway, "truncate --size=0 /srv/git/gitops.git/HEAD")
+	for _, s := range g.Services() {
+		if s.Name != "git" {
+			continue
+		}
+		if err := s.Make(t.Context(), w.Machine.Machine); err != nil {
+			t.Fatal(err)
+		}
+		missing, err := s.Missing(t.Context(), w.Machine.Machine)
+		if err != nil || !strings.Contains(missing, "not a git repository: '/srv/git/gitops.git'") {
+			t.Errorf("got %q, %v", missing, err)
+		}
+	}
+	if got := w.in(remotetest.Gateway, "ls /srv/git/gitops.git"); !strings.Contains(got, "objects") {
+		t.Errorf("there is only %q", got)
+	}
 }
 
 // A site can have some of it already.

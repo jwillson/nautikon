@@ -124,18 +124,22 @@ func (g Gateway) git() service.Service {
 		Packages: []string{"git"},
 		Files:    []service.File{{Path: "/etc/nautikon/keys/git", Data: lines(keys)}},
 		// The number of the user stays the same, because its files outlive the machine.
+		// The repository gets its name when all of it is on the disk, because nautikon never
+		// makes another one in its place. A push is there as soon as git says so.
 		Start: `id git >/dev/null 2>&1 || useradd --uid 2222 --home-dir /srv/git --shell /usr/bin/git-shell git
 if ! [ -e ` + repository + ` ]; then
 	mkdir -p /srv/git
-	new=$(mktemp -d /srv/git/new.XXXXXX)
-	git init --quiet --bare --initial-branch=main "$new"
-	git config --file "$new/config" receive.denyNonFastForwards true
-	git config --file "$new/config" receive.denyDeletes true
-	git config --file "$new/config" receive.fsckObjects true
-	chown -R git:git "$new"
-	mv "$new" ` + repository + `
+	rm -rf /srv/git/new
+	git init --quiet --bare --initial-branch=main /srv/git/new
+	git config --file /srv/git/new/config core.fsync all
+	git config --file /srv/git/new/config receive.denyNonFastForwards true
+	git config --file /srv/git/new/config receive.denyDeletes true
+	git config --file /srv/git/new/config receive.fsckObjects true
+	chown -R git:git /srv/git/new
+	sync
+	mv /srv/git/new ` + repository + `
 fi`,
-		Check: "id git >/dev/null\n[ -e " + repository + " ] || { echo 'the repository " + repository + " is not there' >&2; exit 1; }",
+		Check: "runuser --user git -- git --git-dir=" + repository + " symbolic-ref HEAD >/dev/null",
 	}
 }
 

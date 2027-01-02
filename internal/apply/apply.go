@@ -79,11 +79,12 @@ func step(s service.Service, on remote.Machine) steps.Step {
 
 // started is the step that waits until a machine has set itself up. It does so at its
 // first start, with the files that nautikon gave it, and gets its data disk at each one.
+// What it has made is then on its disk, so that it gets over a power cut.
 func started(name string, run func(context.Context, string, io.Reader) (string, error)) steps.Step {
 	return steps.Step{
 		Name: "the start of " + name,
 		Missing: func(ctx context.Context) (string, error) {
-			out, err := run(ctx, "mountpoint --quiet /srv && echo yes || echo no\ncloud-init status --format json || true", nil)
+			out, err := run(ctx, "mountpoint --quiet /srv && echo yes || echo no\ncloud-init status --format json || true\nsync", nil)
 			if _, ok := errors.AsType[*remote.OtherMachineError](err); ok || ctx.Err() != nil {
 				return "", err
 			}
