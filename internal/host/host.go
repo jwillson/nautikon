@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,14 +19,15 @@ import (
 
 // System is what nautikon needs from the host it runs on.
 type System struct {
-	Run   run.Func                         // starts other programs
-	Find  func(program string) bool        // whether it is installed
+	Run   run.Func                  // starts other programs
+	Find  func(program string) bool // whether it is installed
+	Get   func(*http.Request) (*http.Response, error)
 	Files fs.FS                            // from the top folder on
 	Free  func(path string) (int64, error) // bytes, on the disk with this folder
 }
 
 // ThisSystem is the real host.
-var ThisSystem = System{run.Run, run.Find, os.DirFS("/"), free}
+var ThisSystem = System{run.Run, run.Find, http.DefaultClient.Do, os.DirFS("/"), free}
 
 func free(path string) (int64, error) {
 	var s syscall.Statfs_t

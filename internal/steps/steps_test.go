@@ -1,0 +1,122 @@
+package steps_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jwillson/nautikon/internal/steps"
+)
+
+// part is a part of a site that only remembers whether it is there.
+type part struct {
+	there bool
+	takes time.Duration // from Make until it is there
+	from  time.Time     // when that is over
+	makes int
+	looks int
+}
+
+func (p *part) step(name string) steps.Step {
+	return steps.Step{
+		Name: name,
+		Missing: func(context.Context) (string, error) {
+			p.looks++
+			if p.there || p.makes > 0 && !time.Now().Before(p.from) {
+				return "", nil
+			}
+			return "it is not there", nil
+		},
+		Make: func(context.Context) error {
+			p.makes++
+			p.from = time.Now().Add(p.takes)
+			return nil
+		},
+	}
+}
+
+func run(t *testing.T, list ...steps.Step) (string, error) {
+	var out strings.Builder
+	err := steps.Run(t.Context(), &out, list)
+	return out.String(), err
+}
+
+func TestOnlyWhatIsMissingIsMade(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, slow := &part{there: true}, &part{takes: 42 * time.Second}
+		list := []steps.Step{old.step("the network"), slow.step("the gateway")}
+		got, err := run(t, list...)
+		const want = `ok       the network
+missing  the gateway: it is not there
+made     the gateway, in 42s
+`
+		if err != nil || got != want || old.makes != 0 || slow.makes != 1 {
+			t.Errorf("got %s, %v, made %d and %d times", got, err, old.makes, slow.makes)
+		}
+		if got, err := run(t, list...); err != nil || got != "ok       the network\nok       the gateway\n" || slow.makes != 1 {
+			t.Errorf("the second time: got %s, %v, made %d times", got, err, slow.makes)
+		}
+	})
+}
+
+func TestAPartThatNeverComes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		never, after := &part{takes: 10 * time.Hour}, &part{}
+		first := never.step("the gateway")
+		first.Within = 5 * time.Minute
+		begin := time.Now()
+		got, err := run(t, first, after.step("the keeper"))
+		if err == nil || err.Error() != "the gateway: after 5m0s, still: it is not there" {
+			t.Errorf("got %v", err)
+		}
+		if took := time.Since(begin); took < 5*time.Minute || took > 6*time.Minute {
+			t.Errorf("it took %v", took)
+		}
+		if after.looks != 0 || strings.Contains(got, "made") {
+			t.Errorf("it went on: %s", got)
+		}
+	})
+}
+
+func TestAFailureStopsTheRun(t *testing.T) {
+	broken := errors.New("the disk is full")
+	yes := func(context.Context) (string, error) { return "it is not there", nil }
+	for name, step := range map[string]steps.Step{
+		"looking": {Missing: func(context.Context) (string, error) { return "", broken }},
+		"making":  {Missing: yes, Make: func(context.Context) error { return broken }},
+		"looking again": func() steps.Step {
+			made := false
+			return steps.Step{
+				Missing: func(context.Context) (string, error) {
+					if made {
+						return "", broken
+					}
+					return "it is not there", nil
+				},
+				Make: func(context.Context) error { made = true; return nil },
+			}
+		}(),
+	} {
+		step.Name = "the gateway"
+		after := &part{}
+		got, err := run(t, step, after.step("the keeper"))
+		if !errors.Is(err, broken) || !strings.HasPrefix(err.Error(), "the gateway: ") || after.looks != 0 || strings.Contains(got, "made") || strings.Contains(got, "ok") {
+			t.Errorf("%s: got %s, %v", name, got, err)
+		}
+	}
+}
+
+func TestStopWhileWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		time.AfterFunc(10*time.Second, func() { cancel(errors.New("stopped")) })
+		begin := time.Now()
+		err := steps.Run(ctx, &strings.Builder{}, []steps.Step{(&part{takes: time.Minute}).step("the gateway")})
+		if err == nil || err.Error() != "the gateway: stopped" || time.Since(begin) != 10*time.Second {
+			t.Errorf("got %v after %v", err, time.Since(begin))
+		}
+	})
+}

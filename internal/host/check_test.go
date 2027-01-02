@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,7 +55,9 @@ func newWorld(t *testing.T) *world {
 	w.edit("images: /var/lib/nautikon", "images: "+newFolder(t))
 	for name, text := range map[string]string{
 		"dev/kvm":                      "",
+		"etc/machine-id":               "0123456789abcdef0123456789abcdef\n",
 		"etc/os-release":               ubuntu,
+		"etc/resolv.conf":              "nameserver 203.0.113.53\n",
 		"proc/meminfo":                 "MemTotal:       131072000 kB\nMemFree:          100000 kB\n",
 		"proc/net/route":               routes,
 		"proc/self/mountinfo":          "34 2 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n",
@@ -118,9 +121,13 @@ func (w *world) system() host.System {
 			if w.refused != "" && slices.Contains(c.Args, w.refused) {
 				return &run.ExitError{Code: 1, Message: "virsh: exit status 1\n" + w.says}
 			}
+			if c.Args[0] != "virsh" {
+				return run.Run(ctx, c)
+			}
 			return w.virsh.Run(ctx, c)
 		},
 		Find:  func(program string) bool { return program != w.program },
+		Get:   http.DefaultClient.Do,
 		Files: w.files,
 		Free:  func(string) (int64, error) { return w.free, nil },
 	}
@@ -223,6 +230,13 @@ func TestExamineNamesWhatHelps(t *testing.T) {
 			func(w *world) {
 				w.edit("  gateway: 192.0.2.1  # router, dhcp, dns, time, git, images and watchdog, which notices when alerts stop\n",
 					"  existing: {router: 192.0.2.3, dhcp: 192.0.2.3, dns: 192.0.2.3, time: 192.0.2.3, git: 'ssh://git@git.example.org/a.git', images: 'http://images.example.org'}\n")
+				w.file("proc/net/route", "")
+			}, nil,
+		},
+
+		"nothing, with a gateway behind a router of the site's own": {
+			func(w *world) {
+				w.edit("  # What the site has already", "  existing: {router: 192.0.2.3}\n  # What the site has already")
 				w.file("proc/net/route", "")
 			}, nil,
 		},

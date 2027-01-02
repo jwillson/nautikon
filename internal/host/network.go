@@ -93,9 +93,42 @@ func (h *Host) Uplink() string {
 	return best.name
 }
 
+// DNS returns the servers that the gateway asks: those in the site file, or those that
+// the host itself asks.
+func (h *Host) DNS() []netip.Addr {
+	var servers []netip.Addr
+	for _, a := range h.site.Network.Uplink.DNS {
+		servers = append(servers, a.Addr)
+	}
+	// Where the host asks systemd-resolved, the first file only names the host itself.
+	for _, name := range []string{"etc/resolv.conf", "run/systemd/resolve/resolv.conf"} {
+		if len(servers) > 0 {
+			break
+		}
+		for line := range strings.Lines(h.system.read(name)) {
+			f := strings.Fields(line)
+			if len(f) < 2 || f[0] != "nameserver" {
+				continue
+			}
+			ip, err := netip.ParseAddr(f[1])
+			if err == nil && ip.Is4() && !ip.IsLoopback() && ip != h.site.Host.Address.Addr {
+				servers = append(servers, ip)
+			}
+		}
+	}
+	return servers
+}
+
+func (h *Host) dns() error {
+	if !h.site.Services.Gateway.IsValid() || len(h.DNS()) > 0 {
+		return nil
+	}
+	return errors.New("this host asks only itself for names, and the gateway can't do that. Name the DNS servers of the network outside in the site file, as network.uplink.dns")
+}
+
 // uplink says what is wrong with that interface.
 func (h *Host) uplink() error {
-	if !h.site.Services.Gateway.IsValid() {
+	if !h.site.Services.Gateway.IsValid() || !h.site.Runs("router") {
 		return nil
 	}
 	const field = "network.uplink.interface"

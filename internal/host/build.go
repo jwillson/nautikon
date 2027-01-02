@@ -1,0 +1,313 @@
+package host
+
+import (
+	"cmp"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jwillson/nautikon/internal/libvirt"
+	"github.com/jwillson/nautikon/internal/run"
+	"github.com/jwillson/nautikon/internal/secrets"
+	"github.com/jwillson/nautikon/internal/seed"
+	"github.com/jwillson/nautikon/internal/site"
+	"github.com/jwillson/nautikon/internal/steps"
+)
+
+// Network is the step that makes the machines' network.
+func (h *Host) Network() steps.Step {
+	name := h.site.Name
+	own := func() *libvirt.Network {
+		i := slices.IndexFunc(h.networks, func(n libvirt.Network) bool { return n.Name == name })
+		if i < 0 {
+			return nil
+		}
+		return &h.networks[i]
+	}
+	return steps.Step{
+		Name: "the network " + name,
+		Missing: func(ctx context.Context) (string, error) {
+			if err := cmp.Or(h.look(ctx), h.network()); err != nil {
+				return "", err
+			}
+			switch n := own(); {
+			case n == nil:
+				return "it is not there", nil
+			case !n.Running:
+				return "it is off", nil
+			}
+			return "", nil
+		},
+		Make: func(ctx context.Context) error {
+			if own() != nil {
+				return h.libvirt.StartNetwork(ctx, name)
+			}
+			return h.libvirt.CreateNetwork(ctx, name, netip.PrefixFrom(h.site.Host.Address.Addr, h.site.Network.Machines.Bits()))
+		},
+	}
+}
+
+// Image is a disk with a system on it, which everybody can download. nautikon knows it
+// by its sum.
+type Image struct{ Name, URL, SHA256 string }
+
+// Ubuntu is the system of the machines for the services.
+var Ubuntu = Image{
+	Name:   "Ubuntu 26.04",
+	URL:    "https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img",
+	SHA256: "3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0",
+}
+
+// File is where the host keeps an image. All machines with this system read it.
+func (h *Host) File(i Image) string {
+	return filepath.Join(h.site.Host.Images, "base", i.SHA256+".qcow2")
+}
+
+// Download is the step that gets an image.
+func (h *Host) Download(i Image) steps.Step {
+	path := h.File(i)
+	return steps.Step{
+		Name: i.Name,
+		Missing: func(context.Context) (string, error) {
+			_, err := os.Stat(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				return "it is not there", nil
+			}
+			return "", err
+		},
+		Make: func(ctx context.Context) error {
+			if err := folder(filepath.Dir(path)); err != nil {
+				return err
+			}
+			if err := h.download(ctx, i, path); err != nil {
+				return fmt.Errorf("%s: %w", i.URL, err)
+			}
+			return nil
+		},
+	}
+}
+
+// download writes the file only if it is the right one, and all of it.
+func (h *Host) download(ctx context.Context, i Image, path string) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, i.URL, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("User-Agent", "nautikon")
+	const patience = time.Minute
+	silence := time.AfterFunc(patience, func() { cancel(fmt.Errorf("nothing has come for %s", patience)) })
+	defer silence.Stop()
+	answer, err := h.system.Get(request)
+	if err != nil {
+		return cmp.Or(errors.Unwrap(err), err) // without the address, which comes before it
+	}
+	defer func() {
+		_ = answer.Body.Close() //nolint:errcheck // the sum says whether everything has come
+	}()
+	if answer.StatusCode != http.StatusOK {
+		return errors.New(answer.Status)
+	}
+	return write(path, 0o444, func(file io.Writer) error {
+		sum := sha256.New()
+		block := make([]byte, 1<<20)
+		for {
+			n, err := answer.Body.Read(block)
+			silence.Reset(patience)
+			sum.Write(block[:n])
+			if _, err := file.Write(block[:n]); err != nil {
+				return err
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if fmt.Sprintf("%x", sum.Sum(nil)) != i.SHA256 {
+			return errors.New("it is another file than the one that nautikon knows")
+		}
+		return nil
+	})
+}
+
+// Keys are the keys with which nautikon and a machine know each other.
+type Keys struct {
+	Login   secrets.SSHKey // nautikon's own
+	Machine secrets.SSHKey // the machine's
+}
+
+// Machine is the step that makes a machine for some of the site's services.
+func (h *Host) Machine(m site.Machine, i Image, k Keys) steps.Step {
+	uuid := ""
+	return steps.Step{
+		Name: "the machine " + m.Name,
+		Missing: func(ctx context.Context) (string, error) {
+			if err := cmp.Or(h.look(ctx), h.names()); err != nil {
+				return "", err
+			}
+			for _, found := range h.machines {
+				if found.Name == m.Name {
+					uuid = found.UUID
+					if !found.Running {
+						return "it is off", nil
+					}
+					return "", nil
+				}
+			}
+			return "it is not there", nil
+		},
+		Make: func(ctx context.Context) error {
+			if uuid == "" {
+				uuid = h.uuid(m.Name)
+				if err := h.define(ctx, m, i, k, uuid); err != nil {
+					return err
+				}
+			}
+			return h.libvirt.Start(ctx, uuid)
+		},
+	}
+}
+
+// define makes the disks of a machine, and then the machine. What is on its data disk
+// stays: the machine can be a new one for an old site.
+func (h *Host) define(ctx context.Context, m site.Machine, i Image, k Keys, uuid string) error {
+	system, data := h.disk(m.Name, "system"), h.disk(m.Name, "data")
+	start := filepath.Join(filepath.Dir(system), "seed.iso")
+	outside, inside := h.cards(m)
+	files, err := seed.Machine{Name: m.Name, Login: k.Login.Public, HostKey: k.Machine.Private, HostPub: k.Machine.Public, Cards: inside}.Files()
+	if err != nil {
+		return err
+	}
+	if err := folder(filepath.Dir(system)); err != nil {
+		return err
+	}
+	// It has the machine's private key. libvirt gives it to QEMU's user.
+	err = write(start, 0o600, func(file io.Writer) error {
+		_, err := file.Write(seed.Disk(files...))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := h.create(ctx, system, m.SystemDiskGiB, "-b", h.File(i), "-F", "qcow2"); err != nil {
+		return err
+	}
+	if _, err := os.Stat(data); errors.Is(err, fs.ErrNotExist) {
+		if err := h.create(ctx, data, m.DataDiskGiB); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	return h.libvirt.Define(ctx, libvirt.Spec{
+		Name: m.Name, UUID: uuid, CPUs: int(m.CPUs), Memory: int(m.MemoryGiB),
+		Disks: []libvirt.Disk{{File: system, Base: h.File(i), Serial: "system"}, {File: data, Serial: "data"}},
+		Seed:  start, Cards: outside,
+	})
+}
+
+// create makes an empty disk, or one that only holds what differs from another.
+func (h *Host) create(ctx context.Context, path string, size site.Count, base ...string) error {
+	part := path + ".part"
+	args := slices.Concat([]string{"qemu-img", "create", "-q", "-f", "qcow2"}, base, []string{part, fmt.Sprintf("%dG", size)})
+	if err := h.system.Run(ctx, run.Cmd{Args: args}); err != nil {
+		return err
+	}
+	return os.Rename(part, path)
+}
+
+// cards returns the network cards of a machine, as the host makes them and as the
+// machine sets them up.
+func (h *Host) cards(m site.Machine) (outside []libvirt.Card, inside []seed.Card) {
+	s := h.site
+	machines := seed.Card{Name: "machines", MAC: h.mac(m.Name, "machines"), Address: netip.PrefixFrom(m.Address.Addr, s.Network.Machines.Bits())}
+	outside = []libvirt.Card{{MAC: machines.MAC, Network: s.Name}}
+	if m.Address != s.Services.Gateway || !s.Runs("router") {
+		machines.Router = s.Server("router").Addr
+		machines.DNS = []netip.Addr{s.Server("dns").Addr}
+		if m.Address.Addr == machines.DNS[0] {
+			machines.DNS = h.DNS() // it can't ask itself before it is set up
+		}
+		return outside, []seed.Card{machines}
+	}
+	uplink := seed.Card{Name: "uplink", MAC: h.mac(m.Name, "uplink"), DNS: h.DNS()}
+	if u := s.Network.Uplink; u.Gateway.IsValid() {
+		uplink.Address, uplink.Router = netip.PrefixFrom(u.Gateway.Addr, u.Network.Bits()), u.Router.Addr
+	}
+	way := libvirt.Card{MAC: uplink.MAC}
+	if name := h.Uplink(); h.system.exists("sys/class/net/" + name + "/bridge") {
+		way.Bridge = name
+	} else {
+		way.Direct = name
+	}
+	return append(outside, way), []seed.Card{machines, uplink}
+}
+
+// fixed returns bytes that are always the same for the same words on this host, and
+// others on every other host. They don't tell the host's id, which is nobody's business.
+func (h *Host) fixed(words ...string) []byte {
+	sum := hmac.New(sha256.New, []byte(h.system.read("etc/machine-id")))
+	sum.Write([]byte("nautikon/" + h.site.Name + "/" + strings.Join(words, "/")))
+	return sum.Sum(nil)
+}
+
+func (h *Host) mac(words ...string) string {
+	b := h.fixed(words...)
+	return fmt.Sprintf("52:54:00:%02x:%02x:%02x", b[0], b[1], b[2])
+}
+
+func (h *Host) uuid(machine string) string {
+	b := h.fixed(machine)
+	b[6], b[8] = b[6]&0x0f|0x80, b[8]&0x3f|0x80 // version 8: whoever makes it says what it means
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// folder makes a folder in the one for the machines' disks. QEMU gets to a file in it
+// whose name it knows, and sees nothing else.
+func folder(path string) error {
+	const mode = 0o711
+	for _, dir := range []string{filepath.Dir(path), path} {
+		if _, err := os.Stat(dir); err == nil {
+			continue
+		}
+		// The umask can take rights away.
+		if err := errors.Join(os.Mkdir(dir, mode), os.Chmod(dir, mode)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// write makes a file. At no time is there half of it.
+func write(path string, mode fs.FileMode, content func(io.Writer) error) error {
+	part := path + ".part"
+	if err := os.Remove(part); err != nil && !errors.Is(err, fs.ErrNotExist) { // of a run that was killed
+		return err
+	}
+	file, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	err = content(file)
+	if err = errors.Join(err, file.Chmod(mode), file.Sync(), file.Close()); err == nil {
+		err = os.Rename(part, path)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(part))
+	}
+	return nil
+}

@@ -55,6 +55,7 @@ func Examine(ctx context.Context, s System, site *site.Site) (*Host, []Finding) 
 		Finding{Need: "memory for the machines", Err: h.memory()},
 		Finding{Need: "the disks of the host that the machines get", Err: disks},
 		Finding{Need: "a way to the internet for the gateway", Err: h.uplink()},
+		Finding{Need: "DNS servers that the gateway can ask", Err: h.dns()},
 	)
 	if known {
 		all = append(all,

@@ -1,0 +1,491 @@
+package host_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jwillson/nautikon/internal/host"
+	"github.com/jwillson/nautikon/internal/run"
+	"github.com/jwillson/nautikon/internal/secrets"
+	"github.com/jwillson/nautikon/internal/steps"
+)
+
+// build runs steps, and returns what they say.
+func (w *world) build(list func(*host.Host) []steps.Step) (string, error) {
+	w.t.Helper()
+	h, _ := host.Examine(w.t.Context(), w.system(), w.site)
+	w.virsh.Calls = nil
+	var out strings.Builder
+	err := steps.Run(w.t.Context(), &out, list(h))
+	return out.String(), err
+}
+
+// changes returns the commands so far that change something.
+func (w *world) changes() string {
+	var all []string
+	for _, call := range w.virsh.Calls {
+		switch command, _, _ := strings.Cut(call, " "); command {
+		case "list", "dumpxml", "net-list", "net-dumpxml":
+		default:
+			all = append(all, command)
+		}
+	}
+	return strings.Join(all, " ")
+}
+
+func (w *world) want(got string, err error, parts ...string) {
+	w.t.Helper()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, part := range parts {
+		if !strings.Contains(got, part) {
+			w.t.Errorf("there is no %q in\n%s", part, got)
+		}
+	}
+}
+
+func network(h *host.Host) []steps.Step { return []steps.Step{h.Network()} }
+
+func TestTheMachinesNetwork(t *testing.T) {
+	w := newWorld(t)
+	got, err := w.build(network)
+	w.want(got, err, "missing  the network example: it is not there\n", "made     the network example, in ")
+	w.want(w.virsh.Ask(t, "net-dumpxml", "example"), nil, "address='192.0.2.2'", "prefix='24'", "<dns enable='no'/>")
+
+	got, err = w.build(network)
+	w.want(got, err, "ok       the network example\n")
+	if w.changes() != "" {
+		t.Errorf("it changed something: %s", w.changes())
+	}
+
+	w.virsh.Ask(t, "net-destroy", "example")
+	got, err = w.build(network)
+	w.want(got, err, "missing  the network example: it is off\n", "made ")
+	if w.changes() != "net-start" {
+		t.Errorf("it did more than start it: %s", w.changes())
+	}
+}
+
+func TestTheNetworkOfSomebodyElse(t *testing.T) {
+	w := newWorld(t)
+	other := filepath.Join(t.TempDir(), "other.xml")
+	if err := os.WriteFile(other, []byte("<network><name>example</name><forward mode='nat'/><ip address='198.51.100.1' prefix='24'/></network>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.virsh.Ask(t, "net-define", other)
+	if got, err := w.build(network); err == nil || !strings.Contains(err.Error(), "another network called example") || w.changes() != "" {
+		t.Errorf("got %s, %v, changes %s", got, err, w.changes())
+	}
+}
+
+// server offers one file, and counts how often somebody asks for it.
+func server(t *testing.T, content []byte, answer http.HandlerFunc) (image host.Image, asked *int) {
+	t.Helper()
+	asked = new(int)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*asked++
+		if r.Header.Get("User-Agent") != "nautikon" {
+			t.Errorf("the server hears from %q", r.Header.Get("User-Agent"))
+		}
+		answer(w, r)
+	}))
+	t.Cleanup(s.Close)
+	return host.Image{Name: "Ubuntu", URL: s.URL + "/ubuntu.img", SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}, asked
+}
+
+func TestDownload(t *testing.T) {
+	w := newWorld(t)
+	content := bytes.Repeat([]byte("Ubuntu "), 100_000)
+	image, asked := server(t, content, func(a http.ResponseWriter, _ *http.Request) {
+		if _, err := a.Write(content); err != nil {
+			t.Error(err)
+		}
+	})
+	download := func(h *host.Host) []steps.Step { return []steps.Step{h.Download(image)} }
+	got, err := w.build(download)
+	w.want(got, err, "missing  Ubuntu: it is not there\n", "made     Ubuntu, in ")
+	files := list(t, w.site.Host.Images)
+	if len(files) != 1 || !strings.Contains(files[0], image.SHA256) {
+		t.Fatalf("the folder has %q", files)
+	}
+	path := filepath.Join(w.site.Host.Images, files[0])
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, content) {
+		t.Errorf("got %d bytes, %v", len(data), err)
+	}
+	// Every machine reads it, and so does QEMU, which has another user.
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o444 {
+		t.Errorf("got %v, %v", info.Mode(), err)
+	}
+	if got, err = w.build(download); err != nil || got != "ok       Ubuntu\n" || *asked != 1 {
+		t.Errorf("the second time: got %s, %v, asked %d times", got, err, *asked)
+	}
+}
+
+func TestADownloadThatFails(t *testing.T) {
+	content := bytes.Repeat([]byte("Ubuntu "), 100_000)
+	for _, test := range []struct {
+		name   string
+		answer http.HandlerFunc
+		want   string
+	}{
+		{"it is not there", func(a http.ResponseWriter, _ *http.Request) { a.WriteHeader(http.StatusNotFound) }, "404 Not Found"},
+		{"another file", func(a http.ResponseWriter, _ *http.Request) {
+			if _, err := io.WriteString(a, "a login page"); err != nil {
+				t.Error(err)
+			}
+		}, "it is another file than the one that nautikon knows"},
+		{"it breaks off", func(a http.ResponseWriter, _ *http.Request) {
+			a.Header().Set("Content-Length", fmt.Sprint(len(content)))
+			if _, err := a.Write(content[:1000]); err != nil {
+				t.Error(err)
+			}
+		}, "unexpected EOF"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorld(t)
+			image, _ := server(t, content, test.answer)
+			_, err := w.build(func(h *host.Host) []steps.Step { return []steps.Step{h.Download(image)} })
+			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), image.URL) {
+				t.Errorf("got %v, want %s", err, test.want)
+			}
+			if files := list(t, w.site.Host.Images); len(files) != 0 {
+				t.Errorf("there is %q", files)
+			}
+		})
+	}
+}
+
+// A server can stop sending without hanging up.
+func TestADownloadThatStops(t *testing.T) {
+	w := newWorld(t)
+	system, client := w.system(), http.Client{}
+	system.Get = func(r *http.Request) (*http.Response, error) { return client.Do(r) }
+	h, _ := host.Examine(t.Context(), system, w.site)
+	for _, test := range []struct {
+		answer string
+		pieces int
+	}{{"", 0}, {"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", 5}} {
+		t.Run(fmt.Sprintf("after %d pieces", test.pieces), func(t *testing.T) { stall(t, h, &client, test.answer, test.pieces) })
+	}
+	if files := list(t, w.site.Host.Images); len(files) != 0 {
+		t.Errorf("there is %q", files)
+	}
+}
+
+func stall(t *testing.T, h *host.Host, client *http.Client, answer string, pieces int) {
+	synctest.Test(t, func(t *testing.T) {
+		near, far := net.Pipe()
+		client.Transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return near, nil }}
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if _, err := http.ReadRequest(bufio.NewReader(far)); err != nil {
+				t.Error(err)
+			}
+			if _, err := io.WriteString(far, answer); err != nil {
+				t.Error(err)
+			}
+			for range pieces {
+				time.Sleep(50 * time.Second) // slow, but something comes
+				if _, err := io.WriteString(far, "Ubuntu"); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, err := io.Copy(io.Discard, far); err != nil { // until the other side hangs up
+				t.Error(err)
+			}
+		})
+		begin := time.Now()
+		err := h.Download(host.Image{Name: "Ubuntu", URL: "http://example.org/ubuntu.img"}).Make(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "nothing has come for 1m0s") || time.Since(begin) != time.Duration(pieces)*50*time.Second+time.Minute {
+			t.Errorf("got %v after %v", err, time.Since(begin))
+		}
+		wg.Wait()
+	})
+}
+
+// list returns the files in a folder and below.
+func list(t *testing.T, dir string) []string {
+	t.Helper()
+	var all []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			all = append(all, strings.TrimPrefix(path, dir+"/"))
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
+// image is a small disk in place of Ubuntu's, which is there already.
+func (w *world) image() host.Image {
+	w.t.Helper()
+	i := host.Image{Name: "Ubuntu", SHA256: strings.Repeat("ab", 32)}
+	h, _ := host.Examine(w.t.Context(), w.system(), w.site)
+	path := h.File(i)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	w.qemuImg("create", "-q", "-f", "qcow2", path, "3G")
+	return i
+}
+
+func (w *world) qemuImg(args ...string) string {
+	w.t.Helper()
+	if !run.Find("qemu-img") && os.Getenv("CI") == "" {
+		w.t.Skip("only with qemu-img")
+	}
+	var out strings.Builder
+	if err := run.Run(w.t.Context(), run.Cmd{Args: append([]string{"qemu-img"}, args...), Stdout: &out}); err != nil {
+		w.t.Fatal(err)
+	}
+	return out.String()
+}
+
+var keys = host.Keys{
+	Login:   secrets.SSHKey{Public: "ssh-ed25519 LOGIN"},
+	Machine: secrets.SSHKey{Private: "the private key", Public: "ssh-ed25519 MACHINE"},
+}
+
+func (w *world) gateway(i host.Image) (string, error) {
+	return w.build(func(h *host.Host) []steps.Step {
+		return []steps.Step{h.Network(), h.Machine(w.site.ServiceMachines()[0], i, keys)}
+	})
+}
+
+// seed returns the text on the disk from which the gateway sets itself up.
+func (w *world) seed() string {
+	w.t.Helper()
+	disk, err := os.ReadFile(filepath.Join(w.site.Host.Images, "machines", "example-gateway", "seed.iso"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return strings.ToValidUTF8(strings.ReplaceAll(string(disk), "\x00", ""), "")
+}
+
+func TestTheGatewaysMachine(t *testing.T) {
+	// On some systems, others have no rights to a new file. QEMU needs them.
+	defer syscall.Umask(syscall.Umask(0o077))
+	w := newWorld(t)
+	i := w.image()
+	got, err := w.gateway(i)
+	w.want(got, err, "missing  the machine example-gateway: it is not there\n", "made     the machine example-gateway, in ")
+
+	dir := filepath.Join(w.site.Host.Images, "machines", "example-gateway")
+	definition := w.virsh.Ask(t, "dumpxml", "example-gateway")
+	w.want(definition, nil,
+		"<vcpu placement='static'>2</vcpu>", "<memory unit='KiB'>2097152</memory>",
+		"<source file='"+dir+"/system.qcow2'/>", "<serial>data</serial>", "<source file='"+dir+"/data.qcow2'/>", "<source file='"+dir+"/seed.iso'/>",
+		"<source dev='enp1s0' mode='bridge'/>", "<source network='example'/>")
+	w.want(w.virsh.Ask(t, "dominfo", "example-gateway"), nil, "State:          running", "Autostart:      enable")
+
+	for name, want := range map[string]struct {
+		size int64
+		base string
+	}{"system": {20 << 30, i.SHA256}, "data": {40 << 30, ""}} {
+		var info struct {
+			Size int64  `json:"virtual-size"`
+			Base string `json:"backing-filename"`
+		}
+		if err := json.Unmarshal([]byte(w.qemuImg("info", "--output=json", filepath.Join(dir, name+".qcow2"))), &info); err != nil {
+			t.Fatal(err)
+		}
+		if info.Size != want.size || !strings.Contains(info.Base, want.base) || want.base == "" && info.Base != "" {
+			t.Errorf("the %s disk is %+v", name, info)
+		}
+	}
+	// QEMU has to get to the disks. The seed has a private key in it.
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o711 {
+		t.Errorf("got %v, %v", info.Mode(), err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "seed.iso")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("got %v, %v", info.Mode(), err)
+	}
+	seed := w.seed()
+	w.want(seed, nil, "ssh-ed25519 LOGIN", "the private key", "ssh-ed25519 MACHINE", "192.0.2.1/24", "203.0.113.37/24", "via: 203.0.113.1", "203.0.113.53")
+	// Both cards have the same address in the definition as in the machine's own settings.
+	cards := regexp.MustCompile(`<mac address='(52:54:00:[0-9a-f:]+)'/>`).FindAllStringSubmatch(definition, -1)
+	if len(cards) != 2 || cards[0][1] == cards[1][1] {
+		t.Fatalf("the cards are %q", cards)
+	}
+	w.want(seed, nil, cards[0][1], cards[1][1])
+
+	got, err = w.gateway(i)
+	w.want(got, err, "ok       the machine example-gateway\n")
+	if w.changes() != "" {
+		t.Errorf("it changed something: %s", w.changes())
+	}
+}
+
+func TestAMachineThatIsOff(t *testing.T) {
+	w := newWorld(t)
+	i := w.image()
+	if _, err := w.gateway(i); err != nil {
+		t.Fatal(err)
+	}
+	w.virsh.Ask(t, "destroy", "example-gateway")
+	files := list(t, w.site.Host.Images)
+	got, err := w.gateway(i)
+	w.want(got, err, "missing  the machine example-gateway: it is off\n")
+	if w.changes() != "start" || strings.Join(files, " ") != strings.Join(list(t, w.site.Host.Images), " ") {
+		t.Errorf("it did more than start it: %s", w.changes())
+	}
+}
+
+// The machine is gone, or the last run ended before it was there. What is on the data
+// disk stays, and the rest is made anew.
+func TestTheDataOutlivesTheMachine(t *testing.T) {
+	w := newWorld(t)
+	i := w.image()
+	if _, err := w.gateway(i); err != nil {
+		t.Fatal(err)
+	}
+	first := w.virsh.Ask(t, "dumpxml", "--inactive", "example-gateway")
+	w.virsh.Ask(t, "destroy", "example-gateway")
+	w.virsh.Ask(t, "undefine", "example-gateway")
+	dir := filepath.Join(w.site.Host.Images, "machines", "example-gateway")
+	data, system := filepath.Join(dir, "data.qcow2"), filepath.Join(dir, "system.qcow2")
+	w.qemuImg("resize", "-q", data, "+1G")
+	w.qemuImg("resize", "-q", system, "+1G")
+	if _, err := w.gateway(i); err != nil {
+		t.Fatal(err)
+	}
+	w.want(w.qemuImg("info", data), nil, "virtual size: 41 GiB")
+	w.want(w.qemuImg("info", system), nil, "virtual size: 20 GiB")
+	// It is the same machine for everybody: DHCP gives it the same address again.
+	if again := w.virsh.Ask(t, "dumpxml", "--inactive", "example-gateway"); again != first {
+		t.Errorf("first it was\n%s\nand then\n%s", first, again)
+	}
+}
+
+func TestTheMachineOfSomebodyElse(t *testing.T) {
+	w := newWorld(t)
+	i := w.image()
+	path := filepath.Join(t.TempDir(), "other.xml")
+	if err := os.WriteFile(path, []byte(machine("example-gateway", "/srv/other.qcow2")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.virsh.Ask(t, "define", path)
+	_, err := w.gateway(i)
+	if err == nil || !strings.Contains(err.Error(), "another virtual machine is called example-gateway") || strings.Contains(w.changes(), "start") && !strings.HasSuffix(w.changes(), "net-start") {
+		t.Errorf("got %v, changes %s", err, w.changes())
+	}
+}
+
+// Two hosts can have a site of the same name, and their gateways can be in one network.
+func TestEachHostHasItsOwnNetworkCards(t *testing.T) {
+	seen := map[string]bool{}
+	for _, id := range []string{"0123456789abcdef0123456789abcdef\n", "fedcba9876543210fedcba9876543210\n"} {
+		w := newWorld(t)
+		w.file("etc/machine-id", id)
+		if _, err := w.gateway(w.image()); err != nil {
+			t.Fatal(err)
+		}
+		definition := w.virsh.Ask(t, "dumpxml", "example-gateway")
+		if strings.Contains(definition, strings.TrimSpace(id)) {
+			t.Error("the definition shows the host's id")
+		}
+		for _, found := range regexp.MustCompile(`<mac address='([^']+)'/>|<uuid>([^<]+)</uuid>`).FindAllStringSubmatch(definition, -1) {
+			if seen[found[1]+found[2]] {
+				t.Errorf("both hosts have %s", found[0])
+			}
+			seen[found[1]+found[2]] = true
+		}
+	}
+	if len(seen) != 6 {
+		t.Errorf("got %v", seen)
+	}
+}
+
+func TestWhereTheCardsLead(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		old, new string
+		files    []string
+		want     []string // in the definition
+		seed     []string
+		not      string
+	}{
+		{"a bridge", "uplink: {", "uplink: {interface: br0, ", []string{"sys/class/net/br0/type", "sys/class/net/br0/bridge/bridge_id"}, []string{"<source bridge='br0'/>"}, []string{"203.0.113.37/24"}, "mode='bridge'"},
+		{"an address from DHCP", ", router: 203.0.113.1, gateway: 203.0.113.37}", "}", nil, []string{"<source dev='enp1s0' mode='bridge'/>"}, []string{"dhcp4: true"}, ""},
+		{"DNS servers of its own", "gateway: 203.0.113.37}", "gateway: 203.0.113.37, dns: [198.51.100.53]}", nil, nil, []string{"198.51.100.53"}, ""},
+		{"the site has a router", "  # What the site has already", "  existing: {router: 192.0.2.3}\n  # What the site has already", nil, []string{"<source network='example'/>"}, []string{"via: 192.0.2.3", "203.0.113.53"}, "enp1s0"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.edit(test.old, test.new)
+			for _, name := range test.files {
+				w.file(name, "1\n")
+			}
+			if _, err := w.gateway(w.image()); err != nil {
+				t.Fatal(err)
+			}
+			definition := w.virsh.Ask(t, "dumpxml", "example-gateway")
+			w.want(definition, nil, test.want...)
+			if test.not != "" && strings.Contains(definition, test.not) {
+				t.Errorf("there is %q in\n%s", test.not, definition)
+			}
+			w.want(w.seed(), nil, test.seed...)
+		})
+	}
+}
+
+func TestDNSServers(t *testing.T) {
+	const own = "nameserver 127.0.0.53\noptions edns0\nsearch example.org\n"
+	for _, test := range []struct {
+		name, resolv, resolved string
+		old, new               string
+		want                   string
+	}{
+		{"the file that everybody has", "# a comment\nnameserver 203.0.113.53\nnameserver\t198.51.100.53\n", "", "", "", "203.0.113.53 198.51.100.53"},
+		{"behind systemd-resolved", own, "nameserver 203.0.113.54\n", "", "", "203.0.113.54"},
+		{"beside systemd-resolved", "nameserver 203.0.113.53\n", "nameserver 203.0.113.54\n", "", "", "203.0.113.53"},
+		{"without the site's own", own, "nameserver 203.0.113.54\n", "gateway: 203.0.113.37}", "gateway: 203.0.113.37, dns: [198.51.100.1, 198.51.100.2]}", "198.51.100.1 198.51.100.2"},
+		{"not the host itself, and no IPv6", "nameserver 127.0.0.1\nnameserver 2001:db8::53\nnameserver 192.0.2.2\nnameserver 203.0.113.55\n", "", "", "", "203.0.113.55"},
+		{"none", own, "", "", "", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorld(t)
+			if test.old != "" {
+				w.edit(test.old, test.new)
+			}
+			w.file("etc/resolv.conf", test.resolv)
+			delete(w.files, "run/systemd/resolve/resolv.conf")
+			if test.resolved != "" {
+				w.file("run/systemd/resolve/resolv.conf", test.resolved)
+			}
+			h, _ := host.Examine(t.Context(), w.system(), w.site)
+			var got []string
+			for _, a := range h.DNS() {
+				got = append(got, a.String())
+			}
+			if strings.Join(got, " ") != test.want {
+				t.Errorf("got %q, want %q", got, test.want)
+			}
+			missing, _ := w.examine()
+			if test.want != "" && len(missing) != 0 || test.want == "" && (len(missing) != 1 || !strings.Contains(missing[0].Error(), "network.uplink.dns")) {
+				t.Errorf("doctor says %v", missing)
+			}
+		})
+	}
+}
