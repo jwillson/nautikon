@@ -65,7 +65,9 @@ func TestRealInstallation(t *testing.T) {
 		t.Errorf("management-0 has started again: %s, and before %s", now, started)
 	}
 
-	// Then the power goes. Only the keeper needs nautikon to go on.
+	// Then the power goes, at the moment when the cluster has got one more image.
+	h.kubectl("run", "just-now", "--image=public.ecr.aws/docker/library/busybox:1.38.0", "--", "sleep", "1000000")
+	h.kubectl("wait", "pod/just-now", "--for=condition=Ready", "--timeout=2m")
 	cut := time.Now()
 	names := append(slices.Collect(maps.Keys(realMachines)), "management-0")
 	for _, name := range names {
@@ -74,10 +76,11 @@ func TestRealInstallation(t *testing.T) {
 	for _, name := range names {
 		h.virsh("start", name)
 	}
-	if out, err := h.show(os.Stdout, h.apply()...); err != nil || strings.Count(out, "made     ") != 1 || !strings.Contains(out, "made     unseal on small-keeper") {
+	// The cluster comes back by itself. Only the keeper needs somebody.
+	h.comesBack(cut)
+	if out, err := h.show(os.Stdout, h.apply()...); err != nil || strings.Count(out, "missing  ") != 1 || !strings.Contains(out, "missing  unseal on small-keeper") {
 		t.Errorf("after the power cut: %v", err)
 	}
-	h.runs(cut)
 	nothing()
 	if now := h.switched(); now != switched {
 		t.Errorf("since the hand-over, somebody has switched a machine:\n%s", strings.TrimPrefix(now, switched))
@@ -96,39 +99,61 @@ func (h realHost) started() string {
 	return h.kubectl("get", "node", "management-0", "--output=jsonpath={.status.nodeInfo.bootID}")
 }
 
-// runs waits until all pods of the management cluster run again that have stopped at some moment.
-func (h realHost) runs(stopped time.Time) {
+// comesBack waits until all pods of the management cluster run again that have stopped at some
+// moment, and until Flux has found everything right since then.
+func (h realHost) comesBack(stopped time.Time) {
 	h.Helper()
+	since := func(text string) bool {
+		at, err := time.Parse(time.RFC3339, text)
+		return err == nil && at.After(stopped)
+	}
 	var late []string
 	for end := time.Now().Add(10 * time.Minute); time.Now().Before(end); time.Sleep(5 * time.Second) {
-		pods, err := kube.Parse(h.kubectl("get", "pods", "--all-namespaces", "--output=yaml"))
+		text, err := h.run("kubectl", "--kubeconfig="+h.kubeconfig(), "--request-timeout=10s", "get", "pods,kustomizations", "--all-namespaces", "--output=yaml")
+		if err != nil {
+			late = []string{err.Error()}
+			continue
+		}
+		all, err := kube.Parse(text)
 		if err != nil {
 			h.Fatal(err)
 		}
 		late = nil
-		for _, pod := range kube.List(pods[0], "items") {
-			for _, c := range kube.List(pod, "status", "containerStatuses") {
-				since, err := time.Parse(time.RFC3339, kube.Text(c, "state", "running", "startedAt"))
-				if err != nil || since.Before(stopped) || kube.At(c, "ready") != true {
-					late = append(late, kube.Text(pod, "metadata", "name")+"/"+kube.Text(c, "name"))
+		for _, o := range kube.List(all[0], "items") {
+			name := kube.Text(o, "metadata", "name")
+			for _, c := range kube.List(o, "status", "containerStatuses") {
+				if !since(kube.Text(c, "state", "running", "startedAt")) || kube.At(c, "ready") != true {
+					late = append(late, name+"/"+kube.Text(c, "name"))
+				}
+			}
+			for _, c := range kube.List(o, "status", "conditions") {
+				if kube.Text(o, "kind") == "Kustomization" && kube.Text(c, "type") == "Ready" && (kube.Text(c, "status") != "True" || !since(kube.Text(c, "lastTransitionTime"))) {
+					late = append(late, name+": "+kube.Text(c, "message"))
 				}
 			}
 		}
 		if len(late) == 0 {
+			h.Logf("everything is back after %s", time.Since(stopped).Round(time.Second))
 			return
 		}
 	}
-	h.Errorf("10 minutes after the power cut, these don't run: %q", late)
+	h.Errorf("10 minutes after the power cut, these are not back: %q", late)
 }
 
-// kubectl asks the management cluster, with the file that nautikon prints for a person.
-func (h realHost) kubectl(args ...string) string {
+// kubeconfig returns the file that nautikon prints for a person.
+func (h realHost) kubeconfig() string {
 	h.Helper()
 	file := h.folder + "/kubeconfig"
 	if err := os.WriteFile(file, []byte(h.must(h.nautikon("kubeconfig", "management", "--secrets", h.folder+"/secrets")...)), 0o600); err != nil {
 		h.Fatal(err)
 	}
-	return h.must(append([]string{"kubectl", "--kubeconfig=" + file}, args...)...)
+	return file
+}
+
+// kubectl asks the management cluster.
+func (h realHost) kubectl(args ...string) string {
+	h.Helper()
+	return h.must(append([]string{"kubectl", "--kubeconfig=" + h.kubeconfig()}, args...)...)
 }
 
 // lookInside shows how the clusters are doing, for somebody who wants to know why the test
@@ -142,6 +167,8 @@ for kind in clusters kubeadmcontrolplanes machines.cluster.x-k8s.io kubeadmconfi
 	k get $kind --namespace=cluster-management
 done
 k get workflows --namespace=cluster-management --output='jsonpath={range .items[*]}{.metadata.name}: {.status.state} {.status.conditions}{"\n"}{end}'
+k get pods --all-namespaces --output='jsonpath={range .items[*]}{range .status.containerStatuses[?(@.ready==false)]}{.name}: {.lastState}{"\n"}{end}{end}'
+echo; echo "Programs without content:"; find /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs -type f -size 0 -perm /111 | head -n 20
 k get events --all-namespaces --field-selector=type!=Normal --sort-by=.lastTimestamp | tail -n 40
 # Not with kubectl, which needs a certificate of the kubelet for it.
 for log in $(ls -tr /var/log/pods/*/*/*.log); do echo; echo "== $log"; tail -n 12 "$log" | cut -c1-500; done

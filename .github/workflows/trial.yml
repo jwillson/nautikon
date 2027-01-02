@@ -13,7 +13,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kills: [0, 6]
+        include:
+          - {kills: 0, whole: 'no'}
+          - {kills: 0, whole: 'yes'}
+          - {kills: 6, whole: 'yes'}
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:
@@ -22,7 +25,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: test/host.sh
-      - run: sed -i 's/for range 6 {/for range ${{ matrix.kills }} {/' internal/cli/installation_test.go; git diff --stat
+      - run: |
+          sed -i 's/for range 6 {/for range ${{ matrix.kills }} {/' internal/cli/installation_test.go
+          if [ ${{ matrix.whole }} = no ]; then sed -i '\#conf.d/nautikon.toml#d' internal/install/files/objects.yaml; fi
+          git diff | cat
       - name: test
         env:
           NAUTIKON_TEST_INSTALLATION: 'yes'

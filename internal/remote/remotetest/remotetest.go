@@ -30,19 +30,21 @@ import (
 )
 
 // The image has what Ubuntu's image for servers has, as far as nautikon uses it, and
-// what the tests need. dnsmasq-base is only in a package source, like on a new machine.
+// what the tests need. dnsmasq-base is only in a package source, like on a new machine. Only the
+// clusters' machines use containerd.
 const containerfile = `
 FROM docker.io/library/ubuntu:26.04
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get -qq update && apt-get -qq install -y --no-install-recommends \
     systemd systemd-sysv systemd-resolved libpam-systemd dbus openssh-server sudo iproute2 chrony git nftables curl \
-    bind9-dnsutils ca-certificates dnsmasq-base dhcpcd-base iputils-ping netcat-openbsd >/dev/null \
+    bind9-dnsutils ca-certificates dnsmasq-base dhcpcd-base iputils-ping netcat-openbsd containerd >/dev/null \
  && mkdir /packages && cd /packages && apt-get -qq download dnsmasq-base && dpkg -x *.deb /opt/outside \
  && { dpkg-deb -f *.deb && echo "Filename: ./$(ls *.deb)" && echo "Size: $(stat -c %s *.deb)" \
       && echo "SHA256: $(sha256sum *.deb | cut -d' ' -f1)"; } >Packages \
  && apt-get -qq purge -y dnsmasq-base >/dev/null && rm -r /var/lib/apt/lists /etc/apt/sources.list.d/* /etc/ssh/ssh_host_* \
  && echo 'deb [trusted=yes] file:/packages ./' >/etc/apt/sources.list \
  && systemctl -q mask console-getty systemd-networkd sys-kernel-config.mount sys-kernel-debug.mount sys-kernel-tracing.mount \
-    proc-sys-fs-binfmt_misc.automount systemd-modules-load
+    proc-sys-fs-binfmt_misc.automount systemd-modules-load \
+ && systemctl -q disable containerd
 # Here chrony may not set the clock, and Ubuntu's service wouldn't even start it. It also
 # runs from another path: AppArmor would know the real one and keep systemd from stopping it.
 RUN cp /usr/sbin/chronyd /opt/chronyd && mkdir /etc/systemd/system/chrony.service.d \

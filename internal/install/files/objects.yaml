@@ -83,6 +83,7 @@ spec:
 settings are no secret. */}}
 {{- define "files" }}
           {path: /etc/chrony/conf.d/nautikon.conf, owner: 'root:root', permissions: '0600', content: {{ file "chrony.conf" }}},
+          {path: /etc/containerd/conf.d/nautikon.toml, owner: 'root:root', permissions: '0600', content: {{ file "containerd.toml" }}},
           {path: /etc/kubernetes/apiserver-proxy/haproxy.cfg, owner: 'root:root', permissions: '0644', content: {{ file "haproxy.cfg" }}},
           {path: /etc/kubernetes/manifests/apiserver-proxy.yaml, owner: 'root:root', permissions: '0600', content: {{ file "apiserver-proxy.yaml" }}},
           {path: /etc/kubernetes/patches/kubeletconfiguration+strategic.yaml, owner: 'root:root', permissions: '0600', content: {{ file "kubelet.yaml" }}},

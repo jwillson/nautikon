@@ -138,6 +138,8 @@ func TestTheFirstStart(t *testing.T) {
 			for path, text := range files(t, objects, test.at) {
 				put(path, []byte(text))
 			}
+			// The image of the clusters' machines has containerd with its own settings.
+			script += "mkdir -p /etc/containerd\ncontainerd config default >/etc/containerd/config.toml\nsystemctl start containerd\n"
 			// This machine isn't a virtual one, so somebody else has to do what its driver does.
 			script += "mkdir -p /driver\nmount -t tmpfs firmware /sys/firmware\n"
 			put("/usr/sbin/modprobe", []byte("#!/bin/sh\n[ \"$*\" = qemu_fw_cfg ] && cp -r /driver /sys/firmware/qemu_fw_cfg\n"))
@@ -162,10 +164,12 @@ func TestTheFirstStart(t *testing.T) {
 			if err != nil || !strings.HasSuffix(out, "now kubeadm\n") || strings.Contains(out, encryptionKey) {
 				t.Errorf("got %v, %s", err, out)
 			}
+			// containerd says that it writes an image to the disk before it notes that it has it.
 			out, err = m.In(t.Context(), remotetest.Itself, `getent ahostsv4 kubernetes | head -1
 chronyc -n sources | grep -o '192.0.2.[0-9]*'
+journalctl --quiet --unit=containerd --output=cat | grep -o 'Found .ImagePullWithSyncFs.' | sort -u
 if [ -e /etc/kubernetes/encryption.yaml ]; then stat -c '%a %U' /etc/kubernetes/encryption.yaml; cat /etc/kubernetes/encryption.yaml; fi`)
-			want := "127.0.0.1       STREAM kubernetes\n192.0.2.1\n"
+			want := "127.0.0.1       STREAM kubernetes\n192.0.2.1\nFound 'ImagePullWithSyncFs'\n"
 			if test.keys != nil {
 				want += "600 root\n" + string(test.keys["opt/io.github.jwillson.nautikon/encryption"])
 			}

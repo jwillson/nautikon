@@ -406,7 +406,7 @@ made     the end of the temporary cluster
 	}
 	has(management, "secret/management-ca", about, "go-template={{index .data \"tls.crt\" | base64decode}}", strings.TrimSpace(string(keys.Certificate)))
 	for _, part := range []string{"http://192.0.2.1:8088/ktistes-ubuntu2604-k8s1.38-amd64-" + version + ".raw.gz", node.SHA256} {
-		has(management, "tinkerbellmachinetemplates", about, "json", part)
+		has(management, "tinkerbellmachinetemplates", about, "json", part+`\"`) // and nothing behind it
 	}
 	machine := w.Virsh.Ask(t, "dumpxml", "management-0")
 	if card := management.Do("get", "hardware/management-0", "--namespace="+about, "--output=jsonpath={.spec.interfaces[0].dhcp.mac}"); card == "" || !strings.Contains(machine, "<mac address='"+card+"'/>") {
