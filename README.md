@@ -45,7 +45,6 @@ leaves out. `<site>-gateway` does this:
 - **DNS and DHCP.** It knows the names of everything in the site's zone, and gives addresses to machines while they are installed.
 - **Time, git and images.** The git repository is the one from which the clusters get everything. Nobody can remove
   something from its history, and the clusters can only read it.
-
 - **Watchdog.** It tells people when a cluster has been silent for 10 minutes, and when the keeper can't open the platform's
   store or its certificate ends soon. It also brings them the alerts of the storage and the management cluster. Its page,
   `http://<gateway>:9095/`, shows the machines' network when each cluster was heard last. Only somebody outside can notice
@@ -95,6 +94,8 @@ Some things to know about that:
 
 - **`apply` never installs a machine that has something on its disk.** If an installation can't go on, or the cluster doesn't
   answer any more, `apply` says how to start over. It doesn't do that by itself.
+- **After a power cut, everything comes back by itself,** apart from the keeper's key. One `apply` gives it that, and starts
+  every machine that is still off.
 - **Only the site's own machines belong in the machines' network.** While a machine is being installed, somebody else there
   could ask for what it gets, and the keys of its cluster are a part of that.
 - **`nautikon kubeconfig management --secrets secrets`** prints the file that lets `kubectl` into the cluster, for a day. It takes
