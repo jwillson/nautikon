@@ -1,0 +1,6 @@
+# What `go build ./cmd/nautikon` leaves here
+/nautikon
+# A site file of a real site
+*.local.yaml
+# Agent worktrees and local tool state
+.claude/

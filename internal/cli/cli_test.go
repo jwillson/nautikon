@@ -1,0 +1,96 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"testing"
+
+	"github.com/jwillson/nautikon/internal/site"
+)
+
+func run(t *testing.T, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	var out, errs bytes.Buffer
+	info := &debug.BuildInfo{
+		Main:     debug.Module{Version: "v0.1.0"},
+		Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: "0123456789abcdef"}},
+	}
+	code = App{Stdout: &out, Stderr: &errs, BuildInfo: info}.Run(t.Context(), args)
+	return out.String(), errs.String(), code
+}
+
+func TestInitWritesAFileThatCheckAccepts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "site.yaml")
+	if _, stderr, code := run(t, "init", "--site", path); code != 0 {
+		t.Fatal(stderr)
+	}
+	stdout, stderr, code := run(t, "check", "--site", path)
+	if code != 0 {
+		t.Fatal(stderr)
+	}
+	const want = `example is in order: 3 clusters with 9 machines. Nothing was changed.
+
+Building it would ERASE these disks of host.example.org:
+  /dev/disk/by-id/ata-EXAMPLE_OBJECT     for storage-object-0
+  /dev/disk/by-id/nvme-EXAMPLE_PLATFORM  for platform-worker-0
+
+It would use these with the data that is on them:
+  /dev/disk/by-id/ata-EXAMPLE_HOME_1  for storage-block-0
+  /dev/disk/by-id/ata-EXAMPLE_HOME_2  for storage-block-0
+`
+	if stdout != want {
+		t.Errorf("got\n%s\nwant\n%s", stdout, want)
+	}
+}
+
+func TestInitNeverChangesAFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "site.yaml")
+	if err := os.WriteFile(path, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := run(t, "init", "--site", path); code != 1 || !strings.Contains(stderr, "exists already") {
+		t.Errorf("code %d, %s", code, stderr)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "mine" {
+		t.Errorf("the file is %q now, %v", data, err)
+	}
+}
+
+func TestCheckSaysWhereAMistakeIs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "site.yaml")
+	text := strings.Replace(string(site.Example), "name: example", "name: Example", 1)
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := run(t, "check", "--site", path)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, path+":6: ") {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestCheckSaysWhenNoDiskIsErased(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "site.yaml")
+	text := strings.ReplaceAll(string(site.Example), "data: erase", "data: keep")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, _ := run(t, "check", "--site", path)
+	if !strings.Contains(stdout, "Building it would erase no disk of host.example.org.\n") {
+		t.Errorf("got\n%s%s", stdout, stderr)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	if stdout, _, _ := run(t, "version"); stdout != "nautikon v0.1.0 (commit 0123456789ab)\n" {
+		t.Errorf("got %q", stdout)
+	}
+}
+
+func TestUnknownCommand(t *testing.T) {
+	if _, stderr, code := run(t, "chek"); code != 1 || !strings.Contains(stderr, `unknown command "chek"`) {
+		t.Errorf("code %d, %s", code, stderr)
+	}
+}
