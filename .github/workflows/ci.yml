@@ -55,7 +55,7 @@ jobs:
       - name: the programs that the tests need
         # virsh brings a libvirt for tests along.
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q acl cloud-init libvirt-clients
+          sudo apt-get update -q && sudo apt-get install -y -q acl cloud-init libvirt-clients qemu-utils
           curl -fsSLo "$RUNNER_TEMP/sops" https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
           echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  $RUNNER_TEMP/sops" | sha256sum -c
           sudo install "$RUNNER_TEMP/sops" /usr/local/bin/sops
