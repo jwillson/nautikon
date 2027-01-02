@@ -124,6 +124,7 @@ func StartWith(t *testing.T, login, host secrets.SSHKey) *Machine {
 	setup := networks + `
 cat >/etc/ssh/ssh_host_ed25519_key
 chmod 600 /etc/ssh/ssh_host_ed25519_key
+groupadd --system admin # as in Ubuntu's image for servers
 useradd --create-home --shell /bin/bash nautikon
 echo 'nautikon ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/nautikon
 install -d -o nautikon /home/nautikon/.ssh

@@ -81,7 +81,9 @@ func (g Gateway) access() service.Service {
 			{Path: "/etc/nautikon/keys/" + user, Data: lines(g.Admin.SSHKeys)},
 			{Path: "/etc/sudoers.d/90-nautikon", Mode: 0o440, Data: []byte(user + " ALL=(ALL) NOPASSWD:ALL\n")},
 		},
-		Start: "id " + user + " >/dev/null 2>&1 || useradd --create-home --shell /bin/bash " + user + "\nsshd -t\nsystemctl reload ssh",
+		// Ubuntu's image has a group admin already, but no such user.
+		Start: "id " + user + " >/dev/null 2>&1 || useradd --create-home --shell /bin/bash $(getent group " + user + " >/dev/null && echo --gid " + user + ") " + user +
+			"\nsshd -t\nsystemctl reload ssh",
 		Check: "id " + user + " >/dev/null",
 	}
 }
