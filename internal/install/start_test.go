@@ -25,8 +25,9 @@ for n in 41 42 43; do
 	ip address add 192.0.2.$n/32 dev lo
 	serve 192.0.2.$n pid$n
 done
-haproxy "$@" >&2 &
-until wget -q -O - http://127.0.0.1:10249/ 2>/dev/null; do sleep 0.1; done
+su -s /bin/sh -c 'exec haproxy "$@"' "$ITS_USER" -- haproxy "$@" >&2 &
+tries=0
+until wget -q -O - http://127.0.0.1:10249/ 2>/dev/null; do tries=$((tries + 1)); [ $tries -lt 100 ]; sleep 0.1; done
 for i in $(seq 30); do ask; done | sort -u
 ! wget -q -T 5 -O - http://192.0.2.42:7443/ # it is only for this machine
 kill $pid41
@@ -55,7 +56,8 @@ ask
 
 func TestTheProxy(t *testing.T) {
 	t.Parallel()
-	all := files(t, example(t).Objects(), controlPlane)
+	objects := example(t).Objects()
+	all := files(t, objects, controlPlane)
 	pods, err := kube.Parse(all["/etc/kubernetes/manifests/apiserver-proxy.yaml"])
 	if err != nil {
 		t.Fatal(err)
@@ -66,10 +68,18 @@ func TestTheProxy(t *testing.T) {
 	if !ok || kube.At(spec, "hostNetwork") != true {
 		t.Errorf("got %v", spec)
 	}
-	folder = filepath.Join(clustertest.Folder(t, map[string]string{folder + "/haproxy.cfg": all["/"+folder+"/haproxy.cfg"]}), folder)
+	config := folder + "/haproxy.cfg"
+	dir := clustertest.Folder(t, map[string]string{config: all["/"+config]})
+	// The file belongs to root in the container, as it does on a machine, and the proxy isn't root.
+	if err := os.Chmod(filepath.Join(dir, config), rights(t, objects, controlPlane, "/"+config)); err != nil {
+		t.Fatal(err)
+	}
+	image := kube.Text(container, "image")
+	podman(t, "podman", "pull", "--quiet", image)
+	user := strings.TrimSpace(podman(t, "podman", "image", "inspect", "--format={{.Config.User}}", image))
 	args := []string{
-		"podman", "run", "--rm", "--quiet", "--user=0", "--cap-add=NET_ADMIN", "--network=none", "--entrypoint=sh",
-		"--volume=" + folder + ":" + kube.Text(kube.List(container, "volumeMounts")[0], "mountPath") + ":ro", kube.Text(container, "image"), "-euc", theProxy, "haproxy",
+		"podman", "run", "--rm", "--quiet", "--user=0", "--env=ITS_USER=" + user, "--cap-add=NET_ADMIN", "--network=none", "--entrypoint=sh",
+		"--volume=" + filepath.Join(dir, folder) + ":" + kube.Text(kube.List(container, "volumeMounts")[0], "mountPath") + ":ro", image, "-euc", theProxy, "haproxy",
 	}
 	for _, arg := range kube.List(container, "args") {
 		args = append(args, arg.(string)) //nolint:forcetypeassert // the API server has looked at it in another test

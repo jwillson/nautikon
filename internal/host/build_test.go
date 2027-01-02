@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -720,6 +721,38 @@ func TestTheDataOutlivesTheMachine(t *testing.T) {
 	if again := w.Virsh.Ask(t, "dumpxml", "--inactive", "example-gateway"); again != first {
 		t.Errorf("first it was\n%s\nand then\n%s", first, again)
 	}
+}
+
+// What nautikon tells a person to do about a machine that doesn't come up has to work, and
+// nothing that somebody needs is gone then.
+func TestAMachineThatDoesNotComeUp(t *testing.T) {
+	w := newWorld(t)
+	i := w.image()
+	if _, err := w.gateway(i); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(w.Site.Host.Images, "machines", "example-gateway")
+	data, system := filepath.Join(dir, "data.qcow2"), filepath.Join(dir, "system.qcow2")
+	w.qemuImg("resize", "-q", data, "+1G")
+	w.qemuImg("resize", "-q", system, "+1G")
+
+	h, _ := host.Examine(t.Context(), w.System(), w.Site)
+	says, script, _ := strings.Cut(h.Remake(w.Site.Gateway()), "\n")
+	if !strings.Contains(says, "A data disk stays") {
+		t.Errorf("it says %q", says)
+	}
+	for _, args := range asked(t, script, "virsh") {
+		if slices.Contains(args, "undefine") && !slices.Contains(args, "--nvram") {
+			t.Errorf("libvirt refuses %q for a machine with UEFI", args)
+		}
+		if err := w.Virsh.Run(t.Context(), run.Cmd{Args: args}); err != nil {
+			t.Error(err)
+		}
+	}
+	out, err := w.gateway(i)
+	w.want(out, err, "missing  the machine example-gateway: it is not there")
+	w.want(w.qemuImg("info", data), nil, "virtual size: 41 GiB")
+	w.want(w.qemuImg("info", system), nil, "virtual size: 20 GiB")
 }
 
 func TestTheMachineOfSomebodyElse(t *testing.T) {

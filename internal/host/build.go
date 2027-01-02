@@ -153,6 +153,14 @@ func (h *Host) machine(m site.Machine, runs bool, define func(context.Context) e
 	}
 }
 
+// Remake says how a person gets a new machine for services in the place of an old one. A power
+// cut in its first start, for example, can leave half a system, which never gets any further.
+func (h *Host) Remake(m site.Machine) string {
+	const virsh = "\n  virsh --connect qemu:///system "
+	return "If it gets no further, these commands remove it, and the next nautikon apply makes it again. A data disk stays as it is:" +
+		virsh + "destroy " + m.Name + virsh + "undefine --nvram " + m.Name
+}
+
 // defineMachine makes the disks of a machine for services, and then the machine. What is
 // on its data disk stays.
 func (h *Host) defineMachine(ctx context.Context, m site.Machine, i Download, k Keys) error {

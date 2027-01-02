@@ -124,7 +124,7 @@ func (s Site) services() (all []steps.Step, on []remote.Machine, err error) {
 			Login: keys["login"], HostKey: itsOwn.PublicKey(), Dial: s.Dial,
 		}
 		on = append(on, machine)
-		all = append(all, s.Host.Machine(m, host.Ubuntu, host.Keys{Login: keys["login"], Machine: itsOwn}), started(m, machine.Run))
+		all = append(all, s.Host.Machine(m, host.Ubuntu, host.Keys{Login: keys["login"], Machine: itsOwn}), started(m, machine.Run, s.Host.Remake(m)))
 		for _, service := range services {
 			all = append(all, step(service, machine))
 		}
@@ -188,8 +188,9 @@ With firewalld:
 
 // started is the step that waits until a machine has set itself up. It does so at its
 // first start, with the files that nautikon gave it, and gets its data disk at each one.
-// What it has made is then on its disk, so that it gets over a power cut.
-func started(m site.Machine, run func(context.Context, string, io.Reader) (string, error)) steps.Step {
+// What it has made is then on its disk, so that it gets over a power cut. The help says what
+// a person can do if that never comes to its end.
+func started(m site.Machine, run func(context.Context, string, io.Reader) (string, error), help string) steps.Step {
 	return steps.Step{
 		Name: "the start of " + m.Name,
 		Missing: func(ctx context.Context) (string, error) {
@@ -211,7 +212,7 @@ func started(m site.Machine, run func(context.Context, string, io.Reader) (strin
 			switch cloudInit.Status {
 			case "done", "disabled":
 			case "error":
-				return "", fmt.Errorf("%s could not set itself up: %s", m.Name, strings.Join(cloudInit.Errors, ", "))
+				return "", fmt.Errorf("%s could not set itself up: %s\n%s", m.Name, strings.Join(cloudInit.Errors, ", "), help)
 			default:
 				return "it is still setting itself up", nil
 			}
@@ -222,5 +223,6 @@ func started(m site.Machine, run func(context.Context, string, io.Reader) (strin
 		},
 		Make:   func(context.Context) error { return nil },
 		Within: 5 * time.Minute,
+		Help:   help,
 	}
 }

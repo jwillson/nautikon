@@ -107,7 +107,7 @@ func TestStarted(t *testing.T) {
 		{name: "before it is at it", says: "no\n{\"status\": \"not started\"}\n", missing: "it is still setting itself up"},
 		{name: "the disk is not there", says: "no\n{\"status\": \"done\"}\n", missing: "its data disk is not at /srv"},
 		{name: "it needs none", noDisk: true, says: "no\n{\"status\": \"done\"}\n"},
-		{name: "it failed", says: "no\n{\"status\": \"error\", \"errors\": [\"no space\", \"no luck\"]}\n", want: "no space, no luck"},
+		{name: "it failed", says: "no\n{\"status\": \"error\", \"errors\": [\"no space\", \"no luck\"]}\n", want: "no space, no luck\nHOW TO MAKE IT AGAIN"},
 		{name: "nobody knows", says: "yes\nsomething else\n", want: "something else"},
 		{name: "it is off", err: errors.New("it doesn't answer"), missing: "it doesn't answer"},
 		{name: "another machine", err: &remote.OtherMachineError{Name: "example-gateway", Address: netip.MustParseAddr("192.0.2.1")}, want: "another machine than example-gateway"},
@@ -116,7 +116,10 @@ func TestStarted(t *testing.T) {
 		if test.noDisk {
 			machine.DataDiskGiB = 0
 		}
-		step := started(machine, func(context.Context, string, io.Reader) (string, error) { return test.says, test.err })
+		step := started(machine, func(context.Context, string, io.Reader) (string, error) { return test.says, test.err }, "HOW TO MAKE IT AGAIN")
+		if step.Help != "HOW TO MAKE IT AGAIN" {
+			t.Errorf("if it never answers, a person reads %q", step.Help)
+		}
 		missing, err := step.Missing(t.Context())
 		if missing != test.missing || (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: got %q, %v, want %q and %q", test.name, missing, err, test.missing, test.want)

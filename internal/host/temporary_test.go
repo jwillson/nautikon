@@ -296,6 +296,29 @@ func TestKoptesIsNeededAtFirst(t *testing.T) {
 	}
 }
 
+// asked runs a script in which some programs only write down what they are asked for.
+func asked(t *testing.T, script string, names ...string) (calls [][]string) {
+	t.Helper()
+	programs := t.TempDir()
+	notes := filepath.Join(programs, "calls")
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(programs, name), []byte("#!/bin/sh\nprintf '"+name+"'>>"+notes+"\nprintf '\\t%s' \"$@\" >>"+notes+"\necho >>"+notes+"\n"), 0o700); err != nil { //nolint:gosec // somebody has to run it
+			t.Fatal(err)
+		}
+	}
+	if err := run.Run(t.Context(), run.Cmd{Args: []string{"sh", "-c", script}, Env: []string{"PATH=" + programs + ":" + os.Getenv("PATH")}}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := os.ReadFile(notes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for call := range strings.Lines(string(all)) {
+		calls = append(calls, strings.Split(strings.TrimSuffix(call, "\n"), "\t"))
+	}
+	return calls
+}
+
 // What nautikon tells a person to do has to work. Nothing of the cluster is left then, and
 // nothing else is gone.
 func TestStartingOver(t *testing.T) {
@@ -323,23 +346,7 @@ func TestStartingOver(t *testing.T) {
 	if !strings.HasPrefix(says, "If nothing on its machines has to stay, ") {
 		t.Errorf("it says %q", says)
 	}
-	// These programs only write down what they are asked for.
-	programs := t.TempDir()
-	calls := filepath.Join(programs, "calls")
-	for _, name := range []string{"koptes", "virsh"} {
-		if err := os.WriteFile(filepath.Join(programs, name), []byte("#!/bin/sh\nprintf '"+name+"'>>"+calls+"\nprintf '\\t%s' \"$@\" >>"+calls+"\necho >>"+calls+"\n"), 0o700); err != nil { //nolint:gosec // somebody has to run it
-			t.Fatal(err)
-		}
-	}
-	if err := run.Run(t.Context(), run.Cmd{Args: []string{"sh", "-c", script}, Env: []string{"PATH=" + programs + ":" + os.Getenv("PATH")}}); err != nil {
-		t.Fatal(err)
-	}
-	all, err := os.ReadFile(calls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for call := range strings.Lines(string(all)) {
-		args := strings.Split(strings.TrimSuffix(call, "\n"), "\t")
+	for _, args := range asked(t, script, "koptes", "virsh") {
 		if args[0] == "koptes" {
 			if want := []string{"koptes", "destroy", "--config", filepath.Join(k.Site.Host.Images, "temporary", "cluster.yaml"), "--yes"}; !slices.Equal(args, want) {
 				t.Errorf("koptes gets %q", args)

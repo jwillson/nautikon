@@ -79,10 +79,11 @@ spec:
       templateOverride: {{ .workflow }}
 {{- end }}
 
-{{- /* What every machine finds at its first start, and who may log in */}}
+{{- /* What every machine finds at its first start, and who may log in. The proxy doesn't run as root, and its
+settings are no secret. */}}
 {{- define "files" }}
           {path: /etc/chrony/conf.d/nautikon.conf, owner: 'root:root', permissions: '0600', content: {{ file "chrony.conf" }}},
-          {path: /etc/kubernetes/apiserver-proxy/haproxy.cfg, owner: 'root:root', permissions: '0600', content: {{ file "haproxy.cfg" }}},
+          {path: /etc/kubernetes/apiserver-proxy/haproxy.cfg, owner: 'root:root', permissions: '0644', content: {{ file "haproxy.cfg" }}},
           {path: /etc/kubernetes/manifests/apiserver-proxy.yaml, owner: 'root:root', permissions: '0600', content: {{ file "apiserver-proxy.yaml" }}},
           {path: /etc/kubernetes/patches/kubeletconfiguration+strategic.yaml, owner: 'root:root', permissions: '0600', content: {{ file "kubelet.yaml" }}},
 {{- end }}
