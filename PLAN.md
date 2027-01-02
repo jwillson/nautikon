@@ -164,8 +164,9 @@ Started on 2027-01-01. These are Claude's choices, to look at with the result.
 | 3e | The temporary cluster, made by koptes, with the release's management part | Everything that Flux delivers is ready |
 | 3f | The management cluster. It takes over itself, and the temporary one goes | No machine restarts while it changes hands |
 
-After each part, the run is killed at a random point and started again. CI does this with real virtual machines
-(`test/host.sh` and `TestRealMachines`).
+After each part, the run is killed at a random point and started again. CI does this with real virtual machines: with the
+service machines alone (`TestRealMachines`), and with everything, from an empty host to a management cluster that looks after
+itself (`TestRealInstallation`). That takes ten minutes. Then all machines lose their power, and everything comes back.
 
 How the keeper (3c) works:
 
@@ -231,8 +232,8 @@ How the temporary cluster (3e) works:
 - **A cluster gets its network before Flux,** because Flux needs one. nautikon installs Cilium with the version and the settings
   from the repository, so that Flux takes it over without a change. It does so in a way that a second run can repeat after the
   first was killed. For that it downloads `kubectl` and `helm`, each pinned by its checksum.
-- **Still to prove:** all of it together with the real koptes and ktistes. So far, tests have stand-ins for these two. The network,
-  Flux and the services run on a real cluster in CI (`TestRealCluster`), and the gateway with the image on a real machine.
+- **Still to prove:** the real koptes and ktistes. As long as they are private, CI can't get them, and its test of a whole
+  installation has stand-ins for these two.
 
 How the management cluster (3f) works:
 
@@ -265,14 +266,19 @@ How the management cluster (3f) works:
 - **nautikon gets into the cluster with a certificate that it makes itself** from the folder of secrets, and that ends after
   a day. `nautikon kubeconfig` prints one for a person. So nobody has to keep a file from the cluster.
 - **Later runs look at it as at everything else:** whether it answers, has what the repository says, and has all its
-  machines. They turn on machines that are off. They don't change machines yet: that comes with milestone 4, where all
-  clusters need it. If the site file has more or fewer machines than the cluster, nautikon says so and stops.
+  machines. First they start those that are off, because what the repository has waits for all of them. They don't change
+  machines yet: that comes with milestone 4, where all clusters need it. If the site file has more or fewer machines than the
+  cluster, nautikon says so and stops.
 - **The control planes' certificates are valid for three years,** the longest that Cluster API allows. A control plane that
   is made again gets new ones.
-- **Still to prove:** an installation of real machines. In one test, the real Cluster API and Tinkerbell install a cluster with
-  nautikon's power control, and hand it over (`TestRealControllers`), but the test plays the machines. What a machine does by
-  itself runs for real in containers: writing the image, the first start with cloud-init, and the proxy. The test of a whole
-  site plays Cluster API and Tinkerbell too, on two real API servers (`TestApply`).
+- **An image is whole on a machine, or not there.** containerd notes that it has one before its files are on the disk. If the
+  power went in the next half minute, what started from it failed for good, and said nothing. CI's test showed that, so every
+  machine now uses containerd's option `image_pull_with_sync_fs`. For the images that a machine brings along, ktistes has to
+  do the same, because they are loaded before nautikon's settings are there.
+- **CI installs a cluster with one control plane,** because its computer hardly has enough memory for more. With three, the same
+  test passed once on 2027-01-02. nautikon was killed six times on the way, and everything came back after the power cut.
+- **Still to prove:** workers on real machines, which milestone 4 needs. In `TestRealControllers`, the real Cluster API and
+  Tinkerbell install two of them, but the test plays the machines.
 
 What the release asks of nautikon in parts that are still to come (its `clusters/machines.md` has the whole list):
 
