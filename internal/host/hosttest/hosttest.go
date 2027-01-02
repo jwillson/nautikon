@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/jwillson/nautikon/internal/libvirt/virttest"
 	"github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/site"
+	"github.com/jwillson/nautikon/internal/steps"
 )
 
 // Routes is what the kernel says about routes: the host's network card enp1s0 is in
@@ -130,6 +132,39 @@ func (w *World) System() host.System {
 		Files: w.Files,
 		Free:  func(string) (int64, error) { return w.Free, nil },
 	}
+}
+
+// Program returns the path of a program that nautikon downloads. It is there for the next
+// test too.
+func Program(t *testing.T, d host.Download) string {
+	t.Helper()
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache = filepath.Join(cache, "nautikon-test")
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	folder, err := os.Open(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := folder.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := syscall.Flock(int(folder.Fd()), syscall.LOCK_EX); err != nil { // other tests wait
+		t.Fatal(err)
+	}
+	w := New(t)
+	w.Edit("images: "+w.Site.Host.Images, "images: "+cache)
+	h, _ := host.Examine(t.Context(), w.System(), w.Site)
+	if err := steps.Run(t.Context(), t.Output(), []steps.Step{h.Download(d)}); err != nil {
+		t.Fatal(err)
+	}
+	return h.File(d)
 }
 
 // NewFolder returns a new folder that others can enter, unlike t.TempDir's.

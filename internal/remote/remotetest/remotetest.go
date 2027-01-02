@@ -17,7 +17,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -49,8 +51,7 @@ RUN printf '#!/bin/sh\necho "{\\"status\\": \\"done\\"}"\n' >/usr/bin/cloud-init
 CMD ["/sbin/init"]
 `
 
-// Machine is a gateway with the addresses 192.0.2.1 and 203.0.113.37, and with
-// three networks around it.
+// Machine is a service machine of the example site, with three networks around it.
 type Machine struct {
 	remote.Machine
 	id string
@@ -58,12 +59,36 @@ type Machine struct {
 
 // The networks.
 const (
-	Gateway = ""        // the machine itself
+	Itself  = ""        // only the machine
 	Host    = "host"    // the site's host, 192.0.2.2. nautikon logs in from here
 	Behind  = "behind"  // a machine of the site that has no address yet
 	Outside = "outside" // the rest of the world: 203.0.113.1 and a few other addresses
 )
 
+// kind is what makes a machine the gateway or the keeper.
+type kind struct{ name, address, networks string }
+
+var (
+	gateway = kind{"example-gateway", "192.0.2.1", `
+link uplink outside uplink
+ip address add 203.0.113.37/24 dev uplink
+ip route add default via 203.0.113.1
+at outside ip address add 203.0.113.1/24 dev uplink
+for a in 198.51.100.7 10.0.0.0 172.16.0.0 192.168.0.0 100.64.0.0; do
+	at outside ip address add $a/32 dev lo
+done
+`}
+	// The rest of the world is behind a gateway, which has no other machine here.
+	keeper = kind{"example-keeper", "192.0.2.12", `
+ip route add default via 192.0.2.1
+at host ip link add outside up master bridge type veth peer name card netns outside
+at outside ip link set card up
+at outside ip address add 192.0.2.1/24 dev card
+at outside ip address add 203.0.113.1/32 dev lo
+`}
+)
+
+// networks takes the address of the machine.
 const networks = `
 at() { nsenter --net=/run/netns/"$1" "${@:2}"; }
 link() { # name, network, its name there
@@ -75,40 +100,44 @@ for n in host behind outside; do
 	ip netns add $n
 	at $n ip link set lo up
 done
-link machines host gateway
-link uplink outside uplink
-ip address add 192.0.2.1/24 dev machines
-ip address add 203.0.113.37/24 dev uplink
-ip route add default via 203.0.113.1
+link machines host machine
+ip address add %s/24 dev machines
 
 at host ip link add bridge up type bridge
-at host ip link set gateway master bridge
+at host ip link set machine master bridge
 at host ip address add 192.0.2.2/24 dev bridge
 at host ip link add behind up master bridge type veth peer name card netns behind
 at behind ip link set card up
-
-at outside ip address add 203.0.113.1/24 dev uplink
-for a in 198.51.100.7 10.0.0.0 172.16.0.0 192.168.0.0 100.64.0.0; do
-	at outside ip address add $a/32 dev lo
-done
 `
 
 // door lets the test in to the machine's ssh, as if it came from the site's host.
 const door = `
-systemd-run --quiet --unit=door --socket-property=ListenStream=/door/ssh nsenter --net=/run/netns/host /usr/lib/systemd/systemd-socket-proxyd 192.0.2.1:22
+systemd-run --quiet --unit=door --socket-property=ListenStream=/door/ssh nsenter --net=/run/netns/host /usr/lib/systemd/systemd-socket-proxyd %s:22
 `
 
-// Start starts a machine, which goes when the test ends. Without podman it skips the
-// test, but not in CI.
-func Start(t *testing.T) *Machine {
+// Gateway starts the machine with the addresses 192.0.2.1 and 203.0.113.37. It goes when
+// the test ends. Without podman the test is skipped, but not in CI.
+//
+// The keys are the one that it lets in, and its own. Without them, it gets new ones.
+func Gateway(t *testing.T, keys ...secrets.SSHKey) *Machine {
 	t.Helper()
-	return StartWith(t, newKey(t), newKey(t))
+	return start(t, gateway, keys)
 }
 
-// StartWith starts a machine with these keys: the one that it lets in, and its own.
-func StartWith(t *testing.T, login, host secrets.SSHKey) *Machine {
+// Keeper starts the machine with the address 192.0.2.12, in the same way.
+func Keeper(t *testing.T, keys ...secrets.SSHKey) *Machine {
+	t.Helper()
+	return start(t, keeper, keys)
+}
+
+func start(t *testing.T, k kind, keys []secrets.SSHKey) *Machine {
 	t.Helper()
 	image := build(t)
+	if len(keys) == 0 {
+		keys = []secrets.SSHKey{newKey(t), newKey(t)}
+	}
+	login, host := keys[0], keys[1]
+	wait(t)
 	dir := t.TempDir()
 	// The time limit is for a test that was killed.
 	id, err := podman(t.Context(), "", "run", "--detach", "--rm", "--timeout=900", "--privileged", "--systemd=always", "--network=none", "--volume="+dir+":/door", image)
@@ -121,7 +150,7 @@ func StartWith(t *testing.T, login, host secrets.SSHKey) *Machine {
 			t.Error(err)
 		}
 	})
-	setup := networks + `
+	setup := fmt.Sprintf(networks, k.address) + k.networks + `
 cat >/etc/ssh/ssh_host_ed25519_key
 chmod 600 /etc/ssh/ssh_host_ed25519_key
 groupadd --system admin # as in Ubuntu's image for servers
@@ -130,16 +159,42 @@ echo 'nautikon ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/nautikon
 install -d -o nautikon /home/nautikon/.ssh
 echo '` + login.Public + `' >/home/nautikon/.ssh/authorized_keys
 mount -t tmpfs data /srv
-timeout 60 bash -c 'until busctl status >/dev/null 2>&1; do sleep 0.1; done'
+timeout 60 bash -c 'until busctl status >/dev/null 2>&1; do sleep 0.1; done' ||
+	{ echo "systemd doesn't start. Perhaps this user has too many inotify instances: see fs.inotify.max_user_instances"; exit 1; }
 systemctl --quiet is-system-running --wait || true
-systemctl restart ssh` + door
+systemctl restart ssh` + fmt.Sprintf(door, k.address)
 	if _, err := podman(t.Context(), host.Private, "exec", "--interactive", m.id, "bash", "-euc", setup); err != nil {
 		t.Fatal(err)
 	}
 	m.Machine = remote.Machine{
-		Name: "example-gateway", Address: forward(t, filepath.Join(dir, "ssh")), User: "nautikon", Login: login, HostKey: host.PublicKey(),
+		Name: k.name, Address: forward(t, filepath.Join(dir, "ssh")), User: "nautikon", Login: login, HostKey: host.PublicKey(),
 	}
 	return m
+}
+
+// atOnce is how many machines may run at the same time, for all tests on this computer.
+// systemd needs 8 inotify instances for each, and Linux gives a user only 128.
+const atOnce = 6
+
+// wait waits until there is room for one more machine, and keeps it until the test ends.
+func wait(t *testing.T) {
+	t.Helper()
+	for i := 0; ; i++ {
+		// An address that no file stands for. It is free again when its program ends.
+		place, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", fmt.Sprintf("@nautikon-test-%d", i%atOnce))
+		if err == nil {
+			t.Cleanup(func() {
+				if err := place.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			return
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // Program builds nautikon as a release has it, and returns the path.
@@ -157,7 +212,7 @@ func Program(t *testing.T) string {
 // its complaints.
 func (m *Machine) In(ctx context.Context, network, script string) (string, error) {
 	args := []string{"exec", m.id}
-	if network != Gateway {
+	if network != Itself {
 		args = append(args, "nsenter", "--net=/run/netns/"+network)
 	}
 	return podman(ctx, "", append(args, "bash", "-euo", "pipefail", "-c", script)...)

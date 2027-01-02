@@ -71,7 +71,7 @@ func TestApply(t *testing.T) {
 		return k
 	}
 	// libvirt's test driver only says that it starts the machine. This one is there.
-	m := remotetest.StartWith(t, key("login"), key("gateway"))
+	m := remotetest.Gateway(t, key("login"), key("gateway"))
 	system := w.System()
 	system.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if address != "192.0.2.1:22" {
@@ -116,7 +116,7 @@ made     images on example-gateway
 	if !strings.HasPrefix(stdout, want) {
 		t.Errorf("got\n%s\nwant\n%s", stdout, want)
 	}
-	got, err := m.In(t.Context(), remotetest.Gateway, "cat /etc/nautikon/keys/git")
+	got, err := m.In(t.Context(), remotetest.Itself, "cat /etc/nautikon/keys/git")
 	if err != nil {
 		t.Fatal(err)
 	}

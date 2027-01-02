@@ -158,6 +158,9 @@ func (s *Site) URL(service Service) string {
 	return ""
 }
 
+// AlertsPrefix is the start of the topics of the alerts.
+func (s *Site) AlertsPrefix() string { return cmp.Or(s.Services.AlertsPrefix, s.Name) }
+
 // Runs says whether nautikon runs a service, because the site has none of its own.
 func (s *Site) Runs(service Service) bool { return s.Services.Existing[service] == "" }
 

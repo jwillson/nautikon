@@ -89,10 +89,18 @@ func lines(all []string) []byte { return []byte(strings.Join(all, "\n") + "\n") 
 
 // restart is a script that starts a service again, now and whenever the machine starts.
 func restart(unit string) string {
-	return "systemctl daemon-reload\nsystemctl enable --quiet " + unit + "\nsystemctl restart " + unit
+	return "systemctl daemon-reload\nsystemctl enable --quiet " + unit + "\n" + unless("systemctl restart", unit, "doesn't start")
 }
 
-// active is a script that fails if a service isn't running, with its last words.
-func active(unit string) string {
-	return "systemctl is-active --quiet " + unit + " || { journalctl --unit " + unit + " --lines 5 --no-pager --output cat >&2; echo '" + unit + " is not running' >&2; exit 1; }"
+// active is a script that fails if a service isn't running.
+func active(unit string) string { return unless("systemctl is-active --quiet", unit, "is not running") }
+
+// unless is a script that fails if a command does, with the last words of the service. What
+// OpenBao writes about each request is not among them.
+func unless(command, unit, what string) string {
+	return command + " " + unit + ` 2>/dev/null || {
+	journalctl --unit ` + unit + ` --lines 50 --no-pager --output cat | grep -v '^{' | tail -n 5 >&2
+	echo "` + unit + " " + what + `" >&2
+	exit 1
+}`
 }

@@ -5,7 +5,6 @@
 package repository
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -37,7 +36,7 @@ func Variables(s *site.Site) map[string]string {
 		"SITE_UNSEAL_URL":  s.URL("unseal"),
 		"SITE_ALERTS_URL":  s.URL("watchdog"),
 		"SITE_NTFY_URL":    s.URL("alerts"),
-		"SITE_NTFY_PREFIX": cmp.Or(s.Services.AlertsPrefix, s.Name),
+		"SITE_NTFY_PREFIX": s.AlertsPrefix(),
 	}
 	if storage := s.Network.Storage; storage.Network.IsValid() {
 		values["SITE_STORAGE_NETWORK"] = storage.Network.String()

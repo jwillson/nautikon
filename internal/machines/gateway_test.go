@@ -1,127 +1,25 @@
 package machines_test
 
 import (
-	"fmt"
 	"maps"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jwillson/nautikon/internal/machines"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
-	"github.com/jwillson/nautikon/internal/site"
 )
-
-// example returns the example site with some changes, given as pairs of old and new.
-func example(t *testing.T, changes ...string) *site.Site {
-	t.Helper()
-	text := string(site.Example)
-	for i := 0; i < len(changes); i += 2 {
-		if strings.Count(text, changes[i]) != 1 {
-			t.Fatalf("%q is not in the example once", changes[i])
-		}
-		text = strings.Replace(text, changes[i], changes[i+1], 1)
-	}
-	path := filepath.Join(t.TempDir(), "site.yaml")
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s, err := site.Read(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-// world is a gateway with its networks.
-type world struct {
-	*testing.T
-	*remotetest.Machine
-}
-
-// in runs a script in a network, and it has to succeed.
-func (w world) in(network, script string) string {
-	w.Helper()
-	out, err := w.In(w.Context(), network, script)
-	if err != nil {
-		w.Errorf("%s: %s\n%v", network, script, err)
-	}
-	return strings.TrimSpace(out)
-}
-
-// fails runs a script that has to fail with these words.
-func (w world) fails(network, script, want string) {
-	w.Helper()
-	if out, err := w.In(w.Context(), network, script); err == nil || !strings.Contains(out, want) {
-		w.Errorf("%s: %s\ngot %q, %v, want %q", network, script, out, err, want)
-	}
-}
-
-// setUp makes what is missing of a gateway, or only of some of its services, and says
-// what that was.
-func (w world) setUp(g machines.Gateway, only ...string) (made []string) {
-	w.Helper()
-	for _, s := range g.Services() {
-		if len(only) > 0 && !slices.Contains(only, s.Name) {
-			continue
-		}
-		missing, err := s.Missing(w.Context(), w.Machine.Machine)
-		if err != nil {
-			w.Fatal(s.Name, err)
-		}
-		if missing == "" {
-			continue
-		}
-		made = append(made, s.Name)
-		if err := s.Make(w.Context(), w.Machine.Machine); err != nil {
-			w.Fatal(s.Name, err)
-		}
-		for end := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-			if missing, err = s.Missing(w.Context(), w.Machine.Machine); err != nil {
-				w.Fatal(s.Name, err)
-			}
-			if missing == "" {
-				break
-			}
-			if time.Now().After(end) {
-				w.Fatal(s.Name, missing)
-			}
-		}
-	}
-	return made
-}
-
-// reach says which web addresses answer in a network.
-func (w world) reach(network string, addresses ...string) []string {
-	w.Helper()
-	script := ""
-	for _, a := range addresses {
-		script += fmt.Sprintf("{ curl --silent --output /dev/null --max-time 2 http://%s/ && echo %[1]s; } &\n", a)
-	}
-	got := strings.Fields(w.in(network, script+"wait"))
-	slices.SortFunc(got, func(a, b string) int { return slices.Index(addresses, a) - slices.Index(addresses, b) })
-	return got
-}
-
-func (w world) want(what string, got []string, want ...string) {
-	w.Helper()
-	if !slices.Equal(got, want) {
-		w.Errorf("%s: got %q, want %q", what, got, want)
-	}
-}
 
 // populate gives the machine behind the gateway its addresses, and everybody a web
 // server at each address that somebody might want to reach.
 func (w world) populate() {
 	w.Helper()
-	w.in(remotetest.Gateway, `mkdir -p /srv/images && echo image >/srv/images/node
-serve() { systemd-run --quiet --property=Restart=always nsenter --net=/run/netns/"$1" /usr/local/bin/nautikon serve images /srv/images --listen :80; }
-serve outside; serve behind; serve host`)
-	w.in(remotetest.Behind, "for a in 65 70 71; do ip address add 192.0.2.$a/24 dev card; done")
+	w.in(remotetest.Itself, `mkdir -p /srv/images && echo image >/srv/images/node
+serve() { systemd-run --quiet --property=Restart=always nsenter --net=/run/netns/"$1" /usr/local/bin/nautikon serve images /srv/images --listen ":$2"; }
+serve outside 80; serve behind 80; serve host 80
+for port in 443 2586 8200; do serve behind $port; done`)
+	w.in(remotetest.Behind, "for a in 65 12 70 71; do ip address add 192.0.2.$a/24 dev card; done")
 	w.in(remotetest.Behind, "ip route add default via 192.0.2.1")
 }
 
@@ -132,13 +30,11 @@ func start(t *testing.T) (world, machines.Gateway) {
 		t.Skip("it starts a container")
 	}
 	t.Parallel()
-	w := world{t, remotetest.Start(t)}
+	w := world{t, remotetest.Gateway(t)}
 	s := example(t, "gateway: 203.0.113.37}", "gateway: 203.0.113.37, allow: [172.16.0.0/24]}")
 
 	// The writer's key is the admin's, and the reader's is a cluster's.
-	keys := strings.Split(w.in(remotetest.Gateway, `
-mkdir /keys
-for k in writer reader stranger; do ssh-keygen -q -t ed25519 -N '' -C $k -f /keys/$k; cat /keys/$k.pub; done`), "\n")
+	keys := w.keys("writer", "reader", "stranger")
 	s.Admin.SSHKeys = keys[:1]
 	g := machines.Gateway{Site: s, DNS: []netip.Addr{netip.MustParseAddr("203.0.113.1")}, Readers: keys[1:2], Program: remotetest.Program(t)}
 
@@ -147,7 +43,7 @@ for k in writer reader stranger; do ssh-keygen -q -t ed25519 -N '' -C $k -f /key
   --no-resolv --no-hosts --pid-file --interface=uplink --bind-interfaces --address=/example.com/198.51.100.7 --log-queries --log-facility=/var/log/outside-dns`)
 
 	// cloud-init writes this on a real machine.
-	w.in(remotetest.Gateway, "echo 127.0.1.1 example-gateway.k8s.example.org example-gateway >>/etc/hosts")
+	w.in(remotetest.Itself, "echo 127.0.1.1 example-gateway.k8s.example.org example-gateway >>/etc/hosts")
 
 	return w, g
 }
@@ -162,9 +58,9 @@ func TestGateway(t *testing.T) {
 	w.populate()
 	// heard returns what arrives at an address in a network while a script sends it.
 	heard := func(w world, network, address, from, script string) string {
-		w.in(remotetest.Gateway, "systemd-run --quiet --unit=listener-"+network+" nsenter --net=/run/netns/"+network+" bash -c 'nc -u -l "+address+" 9999 >/tmp/heard'")
+		w.in(remotetest.Itself, "systemd-run --quiet --unit=listener-"+network+" nsenter --net=/run/netns/"+network+" bash -c 'nc -u -l "+address+" 9999 >/tmp/heard'")
 		w.in(from, script)
-		return w.in(remotetest.Gateway, "cat /tmp/heard; systemctl stop listener-"+network)
+		return w.in(remotetest.Itself, "cat /tmp/heard; systemctl stop listener-"+network)
 	}
 
 	t.Run("the way out", func(t *testing.T) {
@@ -184,8 +80,10 @@ ip address del 203.0.113.99/32 dev lo`); got != "from 192.0.2.70" {
 	t.Run("the way in", func(t *testing.T) {
 		w := world{t, w.Machine}
 		w.in(remotetest.Outside, "ip route add 192.0.2.0/24 via 203.0.113.37")
-		// What the platform serves, and neither its machines nor the gateway.
-		w.want("outside reaches", w.reach(remotetest.Outside, "192.0.2.70", "192.0.2.71", "192.0.2.65", "192.0.2.2", "192.0.2.1:8088", "203.0.113.37:8088", "192.0.2.1:22", "203.0.113.37:22"), "192.0.2.70", "192.0.2.71")
+		// What the platform serves, and neither its machines nor the gateway. People read the
+		// alerts on the keeper.
+		w.want("outside reaches", w.reach(remotetest.Outside, "192.0.2.70", "192.0.2.71", "192.0.2.65", "192.0.2.2", "192.0.2.1:8088", "203.0.113.37:8088", "192.0.2.1:22", "203.0.113.37:22",
+			"192.0.2.12:443", "192.0.2.12", "192.0.2.12:2586", "192.0.2.12:8200"), "192.0.2.70", "192.0.2.71", "192.0.2.12:443")
 		// Somebody outside could pretend to be a machine.
 		if got := heard(w, remotetest.Behind, "192.0.2.70", remotetest.Outside, `ip address add 192.0.2.77/32 dev lo
 for from in 192.0.2.77 203.0.113.1; do echo "from $from" | nc -u -w 1 -s $from 192.0.2.70 9999; done
@@ -229,7 +127,7 @@ ip address del 192.0.2.77/32 dev lo`); got != "from 203.0.113.1" {
 		if got := w.in(remotetest.Behind, "dig +noall +answer @192.0.2.1 example-keeper.k8s.example.org | awk '{print $2}'"); got != "60" {
 			t.Errorf("a name lives for %s seconds", got)
 		}
-		if got := w.in(remotetest.Gateway, "grep -c example.org /var/log/outside-dns || true; grep -c example.com /var/log/outside-dns"); !strings.HasPrefix(got, "0\n") {
+		if got := w.in(remotetest.Itself, "grep -c example.org /var/log/outside-dns || true; grep -c example.com /var/log/outside-dns"); !strings.HasPrefix(got, "0\n") {
 			t.Errorf("the outside was asked about the site's own names: %s", got)
 		}
 		// The site's DNS hands the zone over, and gets answers about nothing else.
@@ -247,7 +145,7 @@ ip address del 192.0.2.77/32 dev lo`); got != "from 203.0.113.1" {
 	t.Run("dhcp", func(t *testing.T) {
 		t.Parallel()
 		w := world{t, w.Machine}
-		w.in(remotetest.Gateway, "nsenter --net=/run/netns/host ip link add new up master bridge type veth peer name new netns behind")
+		w.in(remotetest.Itself, "nsenter --net=/run/netns/host ip link add new up master bridge type veth peer name new netns behind")
 		got := w.in(remotetest.Behind, `ip link set new up
 dhcpcd --ipv4only --test --timeout 10 new || true # it can crash when it ends
 dhcpcd --ipv4only --oneshot --hostname=intruder --noarp --nohook=resolv.conf --timeout 15 new >/dev/null 2>&1
@@ -290,7 +188,7 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 bad=$(printf 'tree %s\nauthor x <x> 0 +0000\ncommitter x\n\nbad\n' "$(git rev-parse 'origin/main^{tree}')" | git hash-object -t commit -w --stdin --literally)
 git push origin "$bad:refs/heads/bad"`), "fsck error")
 		// What a push leaves when the power goes. git would refuse every other push because of it.
-		if got := w.in(remotetest.Gateway, `cd /srv/git/gitops.git; mkdir refs/heads/a; touch HEAD.lock objects/maintenance.lock refs/heads/main.lock refs/heads/a/b.lock
+		if got := w.in(remotetest.Itself, `cd /srv/git/gitops.git; mkdir refs/heads/a; touch HEAD.lock objects/maintenance.lock refs/heads/main.lock refs/heads/a/b.lock
 systemd-tmpfiles --boot --remove --prefix=/srv/git # as at each start
 find . -name '*.lock'`); got != "" {
 			t.Errorf("there is still %q", got)
@@ -300,7 +198,7 @@ find . -name '*.lock'`); got != "" {
 			w.fails(remotetest.Behind, as(key, "$GIT_SSH_COMMAND git@192.0.2.1 id"), "")
 			w.fails(remotetest.Behind, as(key, "$GIT_SSH_COMMAND -o ExitOnForwardFailure=yes -W 192.0.2.12:22 git@192.0.2.1"), "administratively prohibited")
 		}
-		if got := w.in(remotetest.Gateway, "git -C /srv/git/gitops.git -c safe.directory='*' log --format=%s main"); got != "one" {
+		if got := w.in(remotetest.Itself, "git -C /srv/git/gitops.git -c safe.directory='*' log --format=%s main"); got != "one" {
 			t.Errorf("the repository has %q", got)
 		}
 	})
@@ -316,11 +214,10 @@ find . -name '*.lock'`); got != "" {
 	t.Run("the admin", func(t *testing.T) {
 		t.Parallel()
 		w := world{t, w.Machine}
-		const ssh = "ssh -i /keys/%s -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null admin@192.0.2.1 sudo -n id -u"
-		if got := w.in(remotetest.Host, fmt.Sprintf(ssh, "writer")); got != "0" {
+		if got := w.in(remotetest.Host, w.logIn("writer", "192.0.2.1")); got != "0" {
 			t.Errorf("got %q", got)
 		}
-		w.fails(remotetest.Host, fmt.Sprintf(ssh, "reader"), "Permission denied")
+		w.fails(remotetest.Host, w.logIn("reader", "192.0.2.1"), "Permission denied")
 	})
 }
 
@@ -331,11 +228,11 @@ func TestChangesOfTheGateway(t *testing.T) {
 	t.Run("only what changed starts again", func(t *testing.T) {
 		w := world{t, w.Machine}
 		const since = "systemctl show -P ActiveEnterTimestampMonotonic nautikon-dnsmasq chrony nautikon-images"
-		before := strings.Fields(w.in(remotetest.Gateway, since))
+		before := strings.Fields(w.in(remotetest.Itself, since))
 		changed := g
 		changed.DNS = append(changed.DNS, netip.MustParseAddr("203.0.113.9"))
 		w.want("made", w.setUp(changed), "dhcp and dns")
-		after := strings.Fields(w.in(remotetest.Gateway, since))
+		after := strings.Fields(w.in(remotetest.Itself, since))
 		if len(before) != 3 || len(after) != 3 || before[0] == after[0] || before[1] != after[1] || before[2] != after[2] {
 			t.Errorf("started at %v, and then at %v", before, after)
 		}
@@ -353,12 +250,12 @@ func TestChangesOfTheGateway(t *testing.T) {
 			{"rm -r /srv/git/gitops.git; mkdir /srv/git/new", "git"}, // and a run was killed while it made one
 			{"userdel --remove admin", "access"},
 		} {
-			w.in(remotetest.Gateway, test.broken)
+			w.in(remotetest.Itself, test.broken)
 			made := w.setUp(g, test.service)
 			w.want("made after "+test.broken, made, test.service)
 		}
 		w.want("made in the end", w.setUp(g))
-		if got := w.in(remotetest.Gateway, "ls /srv/git"); got != "gitops.git" {
+		if got := w.in(remotetest.Itself, "ls /srv/git"); got != "gitops.git" {
 			t.Errorf("there is %q", got)
 		}
 		w.want("a machine still reaches", w.reach(remotetest.Behind, "198.51.100.7", "10.0.0.0"), "198.51.100.7")
@@ -369,7 +266,7 @@ func TestChangesOfTheGateway(t *testing.T) {
 func TestABrokenRepository(t *testing.T) {
 	w, g := start(t)
 	w.setUp(g)
-	w.in(remotetest.Gateway, "truncate --size=0 /srv/git/gitops.git/HEAD")
+	w.in(remotetest.Itself, "truncate --size=0 /srv/git/gitops.git/HEAD")
 	for _, s := range g.Services() {
 		if s.Name != "git" {
 			continue
@@ -382,7 +279,7 @@ func TestABrokenRepository(t *testing.T) {
 			t.Errorf("got %q, %v", missing, err)
 		}
 	}
-	if got := w.in(remotetest.Gateway, "ls /srv/git/gitops.git"); !strings.Contains(got, "objects") {
+	if got := w.in(remotetest.Itself, "ls /srv/git/gitops.git"); !strings.Contains(got, "objects") {
 		t.Errorf("there is only %q", got)
 	}
 }
@@ -393,7 +290,7 @@ func TestASiteWithARouterAndDNS(t *testing.T) {
 		t.Skip("it starts a container")
 	}
 	t.Parallel()
-	w := world{t, remotetest.Start(t)}
+	w := world{t, remotetest.Gateway(t)}
 	s := example(t, "  # What the site has already", "  existing: {router: 192.0.2.3, dns: 192.0.2.4, time: 192.0.2.5, git: 'ssh://git@git.example.org/a'}\n  # What the site has already")
 	g := machines.Gateway{Site: s, DNS: []netip.Addr{netip.MustParseAddr("203.0.113.1")}, Program: remotetest.Program(t)}
 	w.want("made", w.setUp(g), "access", "firewall", "dhcp and dns", "time", "images")
@@ -408,10 +305,10 @@ func TestASiteWithARouterAndDNS(t *testing.T) {
 	w.fails(remotetest.Behind, "dig +time=1 +tries=1 @192.0.2.1 example-gateway.k8s.example.org", "")
 	w.fails(remotetest.Behind, "chronyd -Q -t 3 'server 192.0.2.1 iburst'", "Timeout reached")
 	w.fails(remotetest.Behind, "ping -c 1 -W 1 198.51.100.7", "100% packet loss")
-	if got := w.in(remotetest.Gateway, "chronyc -n sources"); !strings.Contains(got, "192.0.2.5") {
+	if got := w.in(remotetest.Itself, "chronyc -n sources"); !strings.Contains(got, "192.0.2.5") {
 		t.Errorf("the gateway's own time comes from\n%s", got)
 	}
-	w.in(remotetest.Gateway, "! id git 2>/dev/null; ! test -e /srv/git")
+	w.in(remotetest.Itself, "! id git 2>/dev/null; ! test -e /srv/git")
 }
 
 func TestAllowed(t *testing.T) {

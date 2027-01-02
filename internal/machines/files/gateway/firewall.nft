@@ -36,6 +36,10 @@ table inet nautikon {
 		iifname "machines" reject with icmpx admin-prohibited
 		iifname "uplink" ip saddr {{.Network.Machines}} drop
 		iifname "uplink" oifname "machines" ip daddr @served accept
+{{- if and (.Runs "alerts") .Site.Services.Keeper.IsValid}}
+		# There people read the alerts.
+		iifname "uplink" oifname "machines" ip daddr {{.Site.Services.Keeper}} tcp dport 443 accept
+{{- end}}
 {{- end}}
 	}
 {{- if .Runs "router"}}

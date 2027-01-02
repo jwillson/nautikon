@@ -80,7 +80,8 @@ func (s Service) Missing(ctx context.Context, m remote.Machine) (string, error) 
 		look += "\ndpkg-query -W -f '${Package} ${db:Status-Status}\\n' " + run.Quote(s.Packages...)
 	}
 	for _, f := range s.Files {
-		look += "\nstat -c '%a %n' " + run.Quote(f.Path) + "\nsha256sum " + run.Quote(f.Path)
+		// Three times as fast as Ubuntu's sha256sum, and some programs are large.
+		look += "\nstat -c '%a %n' " + run.Quote(f.Path) + "\nopenssl dgst -sha256 -r " + run.Quote(f.Path)
 	}
 	out, err := m.Run(ctx, "{\n"+look+"\n} 2>/dev/null || true", nil)
 	if err != nil {
@@ -93,7 +94,7 @@ func (s Service) Missing(ctx context.Context, m remote.Machine) (string, error) 
 		}
 	}
 	for i, f := range s.Files {
-		if !slices.Contains(found, fmt.Sprintf("%o %s", f.mode(), f.Path)) || !slices.Contains(found, sums[i]+"  "+f.Path) {
+		if !slices.Contains(found, fmt.Sprintf("%o %s", f.mode(), f.Path)) || !slices.Contains(found, sums[i]+" *"+f.Path) {
 			return f.Path + " is not there, or not as it has to be", nil
 		}
 	}

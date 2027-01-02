@@ -34,7 +34,7 @@ func (w world) make(s service.Service) {
 
 func (w world) run(script string) string {
 	w.Helper()
-	out, err := w.In(w.Context(), remotetest.Gateway, script)
+	out, err := w.In(w.Context(), remotetest.Itself, script)
 	if err != nil {
 		w.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestServices(t *testing.T) {
 	if testing.Short() {
 		t.Skip("it starts a container")
 	}
-	w := world{t, remotetest.Start(t)}
+	w := world{t, remotetest.Gateway(t)}
 
 	t.Run("set up", func(t *testing.T) {
 		w := world{t, w.Machine}
