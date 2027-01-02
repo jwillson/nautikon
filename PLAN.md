@@ -273,9 +273,12 @@ How the management cluster (3f) works:
   is made again gets new ones.
 - **An image is whole on a machine, or not there.** containerd notes that it has one before its files are on the disk. If the
   power went in the next half minute, what started from it failed for good, and said nothing. CI's test showed that, so every
-  machine now uses containerd's option `image_pull_with_sync_fs`.
-- **Still to prove:** a cluster of several real machines. CI's computer only has room for one with a single control plane. In
-  `TestRealControllers`, the real Cluster API and Tinkerbell install one with two workers, but the test plays the machines.
+  machine now has containerd's settings against it, `image_pull_with_sync_fs` and, for its next versions, `sync_fs`. For the
+  images that a machine brings along, ktistes has to do the same, because they are loaded before nautikon's settings are there.
+- **CI installs a cluster with one control plane,** because its computer hardly has enough memory for more. With three, the same
+  test passed once on 2027-01-02. nautikon was killed six times on the way, and everything came back after the power cut.
+- **Still to prove:** workers on real machines, which milestone 4 needs. In `TestRealControllers`, the real Cluster API and
+  Tinkerbell install two of them, but the test plays the machines.
 
 What the release asks of nautikon in parts that are still to come (its `clusters/machines.md` has the whole list):
 

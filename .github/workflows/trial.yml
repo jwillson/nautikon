@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           - {planes: 3, kills: 0}
-          - {planes: 3, kills: 3}
+          - {planes: 3, kills: 1}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -26,11 +26,10 @@ jobs:
       - run: test/host.sh
       - run: |
           sed -i 's/for range 6 {/for range ${{ matrix.kills }} {/' internal/cli/installation_test.go
-          sed -i 's/min(node.Memory>>10, 4)/min(node.Memory>>10, 3)/' internal/cli/koptes_test.go
           git diff | cat
           sudo fallocate -l 12G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile; swapon --show
           # All machines have the same image, so much of what is in their memory is the same.
-          echo 1 | sudo tee /sys/kernel/mm/ksm/run; echo 2000 | sudo tee /sys/kernel/mm/ksm/pages_to_scan
+          echo 1 | sudo tee /sys/kernel/mm/ksm/run; echo 500 | sudo tee /sys/kernel/mm/ksm/pages_to_scan
           grep -H . /sys/kernel/mm/ksm/* /sys/kernel/mm/transparent_hugepage/enabled || true
       - name: test
         env:

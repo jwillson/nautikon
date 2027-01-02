@@ -2,5 +2,10 @@
 # minute leaves empty files, and whatever starts from that image fails until somebody removes it.
 version = 3
 
+# containerd 2 has two ways to pull an image. The first setting chooses the older one, which writes everything.
+# Versions after 2.3 no longer have that way. There the second setting counts, and 2.2 ignores it.
 [plugins.'io.containerd.cri.v1.images']
   image_pull_with_sync_fs = true
+
+[plugins.'io.containerd.transfer.v1.local']
+  sync_fs = true
