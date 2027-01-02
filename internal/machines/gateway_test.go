@@ -3,6 +3,7 @@ package machines_test
 import (
 	"maps"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -153,10 +154,20 @@ dhcpcd --ipv4only --oneshot --hostname=intruder --noarp --nohook=resolv.conf --t
 ip address show new | grep -o 'inet [0-9.]*'
 ip link del new
 echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
-		for _, want := range []string{"ip_address='192.0.2.1", "subnet_cidr='24'", "routers='192.0.2.1'", "domain_name_servers='192.0.2.1'", "ntp_servers='192.0.2.1'", "dhcp_lease_time='3600'", "inet 192.0.2.1", "the intruder has []"} {
+		for _, want := range []string{"subnet_cidr='24'", "routers='192.0.2.1'", "domain_name_servers='192.0.2.1'", "ntp_servers='192.0.2.1'", "dhcp_lease_time='3600'", "the intruder has []"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("there is no %s in\n%s", want, got)
 			}
+		}
+		// What is offered, and what the machine then has.
+		addresses := regexp.MustCompile(`(?m)(?:^new_ip_address='|^inet )([0-9.]+)`).FindAllStringSubmatch(got, -1)
+		for _, a := range addresses {
+			if ip, err := netip.ParseAddr(a[1]); err != nil || ip.Less(s.Network.DHCP.First.Addr) || s.Network.DHCP.Last.Less(ip) {
+				t.Errorf("it gives the address %s", a[1])
+			}
+		}
+		if len(addresses) != 2 {
+			t.Errorf("there are %d addresses in\n%s", len(addresses), got)
 		}
 	})
 

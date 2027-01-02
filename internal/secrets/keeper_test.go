@@ -308,9 +308,6 @@ func TestAnOldFolderGetsTheKeepersSecrets(t *testing.T) {
 func TestTheKeepersSecretsNeverGetIntoAnError(t *testing.T) {
 	t.Parallel()
 	dir := made(t)
-	if err := os.RemoveAll(filepath.Join(dir, "site/platform")); err != nil {
-		t.Fatal(err)
-	}
 	files := content(t, dir)
 	for name, read := range map[string]func() error{
 		"keys/unsealer.yaml": func() error { _, err := ForUnsealing(dir, "example"); return err },
@@ -325,6 +322,9 @@ func TestTheKeepersSecretsNeverGetIntoAnError(t *testing.T) {
 				t.Errorf("%s with %q: got %v", name, text, err)
 			}
 			// The platform would get something made from it.
+			if err := os.RemoveAll(filepath.Join(dir, "site/platform")); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := Make(t.Context(), dir, example(t)); name != "keys/alerts.yaml" && (err == nil || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "hunter2")) {
 				t.Errorf("%s with %q: got %v from Make", name, text, err)
 			}
