@@ -59,6 +59,10 @@ jobs:
           test/sops.sh
       - name: test
         run: go test -race ./...
+      - name: the client that Tinkerbell uses can switch machines
+        # A module of its own, so that nautikon doesn't depend on that client.
+        working-directory: test/bmclib
+        run: go vet ./... && go test -race ./...
       - name: the program builds, and knows its commit
         run: |
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/" ./cmd/nautikon

@@ -8,14 +8,16 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jwillson/nautikon/internal/images"
+	"github.com/jwillson/nautikon/internal/libvirt"
+	"github.com/jwillson/nautikon/internal/power"
 	"github.com/jwillson/nautikon/internal/settings"
 	"github.com/jwillson/nautikon/internal/watchdog"
 )
 
-// serveCommand is for the machines that nautikon sets up, and not for people.
-func serveCommand() *cobra.Command {
+// serveCommand is for the services that nautikon sets up, and not for people.
+func (a App) serveCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "serve", Hidden: true}
-	cmd.AddCommand(serveImagesCommand(), serveWatchdogCommand())
+	cmd.AddCommand(serveImagesCommand(), serveWatchdogCommand(), a.servePowerCommand())
 	return cmd
 }
 
@@ -25,7 +27,7 @@ func serveImagesCommand() *cobra.Command {
 		Use:  "images <folder>",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			listener, err := announce(cmd, args[0], listen)
+			listener, err := announce(cmd, args[0], "http", listen)
 			if err != nil {
 				return err
 			}
@@ -50,7 +52,7 @@ func serveWatchdogCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			listener, err := announce(cmd, "the watchdog", config.Listen)
+			listener, err := announce(cmd, "the watchdog", "http", config.Listen)
 			if err != nil {
 				return err
 			}
@@ -61,13 +63,31 @@ func serveWatchdogCommand() *cobra.Command {
 	return cmd
 }
 
+func (a App) servePowerCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:  "power <file>",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			config, err := settings.Read[power.Config](args[0])
+			if err != nil {
+				return err
+			}
+			listener, err := announce(cmd, "the power control", "https", config.Listen)
+			if err != nil {
+				return err
+			}
+			return power.Serve(cmd.Context(), listener, config, libvirt.Host{Run: a.Host.Run}, cmd.OutOrStdout())
+		},
+	}
+}
+
 // announce opens an address, and says what is there.
-func announce(cmd *cobra.Command, what, address string) (net.Listener, error) {
+func announce(cmd *cobra.Command, what, scheme, address string) (net.Listener, error) {
 	listener, err := (&net.ListenConfig{}).Listen(cmd.Context(), "tcp", address)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s is at http://%s\n", what, listener.Addr()); err != nil {
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s is at %s://%s\n", what, scheme, listener.Addr()); err != nil {
 		return nil, errors.Join(err, listener.Close())
 	}
 	return listener, nil

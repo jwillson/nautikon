@@ -165,9 +165,12 @@ func TestSecretsSaysWhatItMade(t *testing.T) {
   keys/management.ssh
   keys/platform.agekey
   keys/platform.ssh
+  keys/power-ca.pem
+  keys/power-password
   keys/storage.agekey
   keys/storage.ssh
   keys/unsealer.yaml
+  site/management/bmc-ca.crt
   site/platform/unsealer-ca.crt
   site/platform/unsealer-token.sops.yaml
   site/storage/consumers.sops.yaml

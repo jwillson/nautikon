@@ -45,7 +45,7 @@ var encrypted = map[string][]string{
 var public = map[string]string{
 	caPublic:                        "CERTIFICATE",
 	platformCA:                      "CERTIFICATE",
-	"site/management/bmc-ca.crt":    "CERTIFICATE",
+	managementCA:                    "CERTIFICATE",
 	"site/platform/site-cosign.pub": "PUBLIC KEY",
 }
 
@@ -63,7 +63,7 @@ func Make(ctx context.Context, dir string, s *site.Site) ([]string, error) {
 		}
 	}
 	// Everything is made before the first file is written.
-	for _, part := range []func(context.Context) error{m.clusters, m.ssh, m.storage, m.keeper} {
+	for _, part := range []func(context.Context) error{m.clusters, m.ssh, m.storage, m.keeper, m.power} {
 		if err := part(ctx); err != nil {
 			return nil, err
 		}
@@ -198,7 +198,7 @@ func (m *maker) complete() error {
 			}
 		}
 	}
-	pairs := [][2]string{{caPublic, caSecret}, {caSecret, caPublic}}
+	pairs := [][2]string{{caPublic, caSecret}, {caSecret, caPublic}, {powerCA, managementCA}}
 	if m.site.Runs("unseal") {
 		pairs = append(pairs, [2]string{unsealerFile, platformToken}, [2]string{keeperCA, platformCA})
 	}
