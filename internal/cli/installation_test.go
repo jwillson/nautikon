@@ -14,7 +14,6 @@ import (
 	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/kube"
 	program "github.com/jwillson/nautikon/internal/run"
-	"github.com/jwillson/nautikon/internal/secrets"
 )
 
 // TestRealInstallation has the real Cluster API and Tinkerbell install the management cluster of
@@ -122,52 +121,40 @@ func (h realHost) runs(stopped time.Time) {
 	h.Errorf("10 minutes after the power cut, these don't run: %q", late)
 }
 
-// kubeconfig returns the file that lets kubectl into the management cluster.
-func (h realHost) kubeconfig() (string, error) {
-	text, err := h.run(h.nautikon("kubeconfig", "management", "--secrets", h.folder+"/secrets")...)
-	if err != nil {
-		return "", err
-	}
-	return h.folder + "/kubeconfig", os.WriteFile(h.folder+"/kubeconfig", []byte(text), 0o600)
-}
-
+// kubectl asks the management cluster, with the file that nautikon prints for a person.
 func (h realHost) kubectl(args ...string) string {
 	h.Helper()
-	config, err := h.kubeconfig()
-	if err != nil {
+	file := h.folder + "/kubeconfig"
+	if err := os.WriteFile(file, []byte(h.must(h.nautikon("kubeconfig", "management", "--secrets", h.folder+"/secrets")...)), 0o600); err != nil {
 		h.Fatal(err)
 	}
-	return h.must(append([]string{"kubectl", "--kubeconfig=" + config}, args...)...)
+	return h.must(append([]string{"kubectl", "--kubeconfig=" + file}, args...)...)
 }
 
 // lookInside shows how the clusters are doing, for somebody who wants to know why the test
 // failed.
 func (h realHost) lookInside() {
-	const script = `k() { echo; kubectl --request-timeout=10s "$@" 2>&1; }
+	const script = `export KUBECONFIG=/etc/kubernetes/admin.conf
+k() { echo; kubectl --request-timeout=10s "$@" 2>&1; }
 k get nodes,pods --all-namespaces --output=wide
 k get kustomizations,helmreleases --all-namespaces
-k get events --all-namespaces --field-selector=type!=Normal --sort-by=.lastTimestamp | tail -n 40
 for kind in clusters kubeadmcontrolplanes machines.cluster.x-k8s.io kubeadmconfigs tinkerbellclusters tinkerbellmachines hardware workflows machines.bmc.tinkerbell.org jobs.bmc.tinkerbell.org; do
 	k get $kind --namespace=cluster-management
 done
 k get workflows --namespace=cluster-management --output='jsonpath={range .items[*]}{.metadata.name}: {.status.state} {.status.conditions}{"\n"}{end}'
-k logs --namespace=tinkerbell deployment/tinkerbell --tail=80 | cut -c1-600
-k logs --namespace=tinkerbell deployment/hookos --container=download-hook --tail=15
-for of in capt-system/capt capi-system/capi kubeadm-bootstrap kubeadm-control-plane; do
-	kubectl get pods --all-namespaces --no-headers 2>/dev/null | grep "${of##*/}-controller" | while read -r namespace pod _; do k logs --namespace="$namespace" "$pod" --tail=25 | cut -c1-500; done
-done`
-	if login, err := secrets.SSH(h.folder+"/secrets", "small", "login"); err != nil {
-		h.Log(err)
-	} else {
-		out, err := h.run("ssh", "-i", login.File, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
-			"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "ubuntu@"+h.site().Temporary().Machines[0].Address.String(),
-			"cloud-init status --long; sudo env KUBECONFIG=/etc/kubernetes/admin.conf bash -c "+program.Quote(script)+"; sudo tail -n 40 /var/log/cloud-init-output.log")
-		h.Logf("the temporary cluster: %v\n%s", err, out)
+k get events --all-namespaces --field-selector=type!=Normal --sort-by=.lastTimestamp | tail -n 40
+# Not with kubectl, which needs a certificate of the kubelet for it.
+for log in $(ls -tr /var/log/pods/*/*/*.log); do echo; echo "== $log"; tail -n 12 "$log" | cut -c1-500; done
+echo; cloud-init status --long; tail -n 40 /var/log/cloud-init-output.log
+echo; journalctl --boot --priority=warning --no-pager --lines=30; free -m; df -h /`
+	for _, m := range []struct{ name, key, login string }{
+		{"the temporary cluster", "secrets/keys/login.ssh", "ubuntu@" + h.site().Temporary().Machines[0].Address.String()},
+		{"the management cluster", "admin", "admin@192.0.2.41"},
+	} {
+		out, err := h.run("ssh", "-i", h.folder+"/"+m.key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
+			"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", m.login, "sudo bash -c "+program.Quote(script))
+		h.Logf("%s: %v\n%s", m.name, err, out)
 	}
-	config, err := h.kubeconfig()
-	h.Log("the management cluster's way in:", err)
-	out, err := h.run("env", "KUBECONFIG="+config, "bash", "-c", script)
-	h.Logf("the management cluster: %v\n%s", err, out)
-	out, err = h.run("bash", "-c", `for log in /srv/nautikon/temporary /srv/nautikon/machines/management-0; do echo; echo "$log:"; tail -c 9000 $log/console.log | tr -d '\0\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | cat -v; done; free -m; df -h /; uptime`)
+	out, err := h.run("bash", "-c", `for log in /srv/nautikon/temporary /srv/nautikon/machines/management-0; do echo; echo "$log:"; tail -c 9000 $log/console.log | tr -d '\0\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | cat -v; done; free -m; df -h /; uptime`)
 	h.Logf("the consoles: %v\n%s", err, out)
 }

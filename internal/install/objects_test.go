@@ -4,8 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -96,13 +98,33 @@ func files(t *testing.T, objects []any, at []string) map[string]string {
 	t.Helper()
 	all := map[string]string{}
 	for _, f := range kube.List(settings(t, objects, at), "files") {
-		// Nobody but root has to read them.
-		if kube.Text(f, "owner") != "root:root" || kube.Text(f, "permissions") != "0600" {
+		// Nobody but root has to read them. Only the proxy isn't root.
+		readers := "0600"
+		if kube.Text(f, "path") == "/etc/kubernetes/apiserver-proxy/haproxy.cfg" {
+			readers = "0644"
+		}
+		if kube.Text(f, "owner") != "root:root" || kube.Text(f, "permissions") != readers {
 			t.Errorf("%s belongs to %s, with the rights %s", kube.Text(f, "path"), kube.Text(f, "owner"), kube.Text(f, "permissions"))
 		}
 		all[kube.Text(f, "path")] = kube.Text(f, "content")
 	}
 	return all
+}
+
+// rights returns who may read one of these files.
+func rights(t *testing.T, objects []any, at []string, path string) fs.FileMode {
+	t.Helper()
+	for _, f := range kube.List(settings(t, objects, at), "files") {
+		if kube.Text(f, "path") == path {
+			mode, err := strconv.ParseUint(kube.Text(f, "permissions"), 8, 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fs.FileMode(mode)
+		}
+	}
+	t.Fatalf("there is no %s", path)
+	return 0
 }
 
 // walk calls a function for everything in an object that has a name.
