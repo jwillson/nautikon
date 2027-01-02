@@ -3,7 +3,9 @@ package remote_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
 	"net"
@@ -57,12 +59,32 @@ func start(t *testing.T) (*server, remote.Machine) {
 			return nil, nil
 		},
 	}}
-	s.config.AddHostKey(host)
-	sudo := "#!/bin/sh\n[ \"$1\" = -n ] && shift && exec \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(s.path, "sudo"), []byte(sudo), 0o700); err != nil {
+	// It also has a key of a type that an ssh client would rather see.
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
 		t.Fatal(err)
 	}
-	var err error
+	other, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.config.AddHostKey(other)
+	s.config.AddHostKey(host)
+	// Each machine has a lock of its own, and not the one of this computer.
+	lock := filepath.Join(s.path, "lock")
+	sudo := `#!/bin/sh
+[ "$1" = -n ] || exit 1
+shift
+for a; do
+	shift
+	[ "$a" = /etc/machine-id ] && a=` + lock + `
+	set -- "$@" "$a"
+done
+exec "$@"
+`
+	if err := errors.Join(os.WriteFile(lock, nil, 0o600), os.WriteFile(filepath.Join(s.path, "sudo"), []byte(sudo), 0o700)); err != nil {
+		t.Fatal(err)
+	}
 	if s.listener, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +206,15 @@ func TestAScriptEndsAtItsFirstFailure(t *testing.T) {
 	}
 }
 
+// How long a machine may take to answer says nothing about a script.
+func TestALongScript(t *testing.T) {
+	_, m := start(t)
+	m.Patience = time.Second
+	if got, err := m.Run(t.Context(), "sleep 1.5; echo end", nil); err != nil || got != "end\n" {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
 // sshd lets a script go on when nautikon is gone.
 func TestAScriptWaitsForTheOneBefore(t *testing.T) {
 	_, m := start(t)
@@ -273,8 +304,10 @@ func TestAMachineThatSaysNothing(t *testing.T) {
 		Name: "example-gateway", Address: netip.MustParseAddrPort(listener.Addr().String()),
 		User: "nautikon", Login: newKey(t), HostKey: newKey(t).PublicKey(), Patience: 200 * time.Millisecond,
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	begin := time.Now()
-	if _, err := m.Run(t.Context(), "true", nil); err == nil || !strings.Contains(err.Error(), "example-gateway doesn't answer at "+m.Address.String()) {
+	if _, err := m.Run(ctx, "true", nil); err == nil || !strings.Contains(err.Error(), "example-gateway doesn't answer at "+m.Address.String()) {
 		t.Errorf("got %v", err)
 	}
 	if took := time.Since(begin); took > 5*time.Second {
@@ -318,7 +351,9 @@ func TestWaitTriesUntilTheMachineIsThere(t *testing.T) {
 		}
 		s.serve(t.Context(), conn)
 	})
-	if err := m.Wait(t.Context()); err != nil {
+	ctx, cancel = context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := m.Wait(ctx); err != nil {
 		t.Error(err)
 	}
 	wg.Wait()

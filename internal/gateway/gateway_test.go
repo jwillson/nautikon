@@ -129,7 +129,20 @@ func (w world) want(what string, got []string, want ...string) {
 	}
 }
 
-func TestGateway(t *testing.T) {
+// populate gives the machine behind the gateway its addresses, and everybody a web
+// server at each address that somebody might want to reach.
+func (w world) populate() {
+	w.Helper()
+	w.in(remotetest.Gateway, `mkdir -p /srv/images && echo image >/srv/images/node
+serve() { systemd-run --quiet --property=Restart=always nsenter --net=/run/netns/"$1" /usr/local/bin/nautikon serve images /srv/images --listen :80; }
+serve outside; serve behind; serve host`)
+	w.in(remotetest.Behind, "for a in 65 70 71; do ip address add 192.0.2.$a/24 dev card; done")
+	w.in(remotetest.Behind, "ip route add default via 192.0.2.1")
+}
+
+// start starts a machine, and returns what it has to do as the gateway of the example.
+func start(t *testing.T) (world, gateway.Gateway) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("it starts a container")
 	}
@@ -148,40 +161,56 @@ for k in writer reader stranger; do ssh-keygen -q -t ed25519 -N '' -C $k -f /key
 	w.in(remotetest.Outside, `systemd-run --quiet nsenter --net=/run/netns/outside /opt/outside/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/dev/null \
   --no-resolv --no-hosts --pid-file --interface=uplink --bind-interfaces --address=/example.com/198.51.100.7 --log-queries --log-facility=/var/log/outside-dns`)
 
+	// cloud-init writes this on a real machine.
+	w.in(remotetest.Gateway, "echo 127.0.1.1 example-gateway.k8s.example.org example-gateway >>/etc/hosts")
+
+	return w, g
+}
+
+func TestGateway(t *testing.T) {
+	w, g := start(t)
+	s := g.Site
 	all := []string{"access", "firewall", "dhcp and dns", "time", "git", "images"}
 	w.want("made at first", w.setUp(g), all...)
 	w.want("made again", w.setUp(g))
 
-	// A web server with every address that somebody might want to reach.
-	w.in(remotetest.Gateway, `mkdir -p /srv/images && echo image >/srv/images/node
-serve() { systemd-run --quiet --property=Restart=always nsenter --net=/run/netns/"$1" /usr/local/bin/nautikon serve images /srv/images --listen :80; }
-serve outside; serve behind; serve host`)
-	w.in(remotetest.Behind, "for a in 65 70 71; do ip address add 192.0.2.$a/24 dev card; done")
-	w.in(remotetest.Behind, "ip route add default via 192.0.2.1")
-	w.in(remotetest.Outside, "ip route add 192.0.2.0/24 via 203.0.113.37")
+	w.populate()
+	// heard returns what arrives at an address in a network while a script sends it.
+	heard := func(w world, network, address, from, script string) string {
+		w.in(remotetest.Gateway, "systemd-run --quiet --unit=listener-"+network+" nsenter --net=/run/netns/"+network+" bash -c 'nc -u -l "+address+" 9999 >/tmp/heard'")
+		w.in(from, script)
+		return w.in(remotetest.Gateway, "cat /tmp/heard; systemctl stop listener-"+network)
+	}
 
 	t.Run("the way out", func(t *testing.T) {
 		w := world{t, w.Machine}
+		// Nobody outside knows the way to the machines' network.
 		w.want("a machine reaches", w.reach(remotetest.Behind, "198.51.100.7", "203.0.113.1", "10.0.0.0", "172.16.0.0", "192.168.0.0", "100.64.0.0"), "198.51.100.7", "172.16.0.0")
 		// Nobody waits for an answer that never comes.
 		w.fails(remotetest.Behind, "timeout 1 curl --silent --show-error http://10.0.0.0/", "Could not connect")
+		// A machine could pretend to be somebody outside.
+		if got := heard(w, remotetest.Outside, "198.51.100.7", remotetest.Behind, `ip address add 203.0.113.99/32 dev lo
+for from in 203.0.113.99 192.0.2.70; do echo "from $from" | nc -u -w 1 -s $from 198.51.100.7 9999; done
+ip address del 203.0.113.99/32 dev lo`); got != "from 192.0.2.70" {
+			t.Errorf("the outside heard %q", got)
+		}
 	})
 
 	t.Run("the way in", func(t *testing.T) {
 		w := world{t, w.Machine}
+		w.in(remotetest.Outside, "ip route add 192.0.2.0/24 via 203.0.113.37")
 		// What the platform serves, and neither its machines nor the gateway.
 		w.want("outside reaches", w.reach(remotetest.Outside, "192.0.2.70", "192.0.2.71", "192.0.2.65", "192.0.2.2", "192.0.2.1:8088", "203.0.113.37:8088", "192.0.2.1:22", "203.0.113.37:22"), "192.0.2.70", "192.0.2.71")
 		// Somebody outside could pretend to be a machine.
-		w.in(remotetest.Gateway, "systemd-run --quiet --unit=listener nsenter --net=/run/netns/behind bash -c 'nc -u -l 192.0.2.70 9999 >/tmp/heard'")
-		w.in(remotetest.Outside, `ip address add 192.0.2.77/32 dev lo
+		if got := heard(w, remotetest.Behind, "192.0.2.70", remotetest.Outside, `ip address add 192.0.2.77/32 dev lo
 for from in 192.0.2.77 203.0.113.1; do echo "from $from" | nc -u -w 1 -s $from 192.0.2.70 9999; done
-ip address del 192.0.2.77/32 dev lo`)
-		if got := w.in(remotetest.Gateway, "cat /tmp/heard; systemctl stop listener"); got != "from 203.0.113.1" {
+ip address del 192.0.2.77/32 dev lo`); got != "from 203.0.113.1" {
 			t.Errorf("a machine heard %q", got)
 		}
 	})
 
 	t.Run("dns", func(t *testing.T) {
+		t.Parallel()
 		w := world{t, w.Machine}
 		ask := func(network, server string, names map[string]string) {
 			script, asked := "", slices.Sorted(maps.Keys(names))
@@ -190,7 +219,7 @@ ip address del 192.0.2.77/32 dev lo`)
 			}
 			answers := strings.Split(w.in(network, script), "NEXT")
 			for i, name := range asked {
-				if !strings.Contains(answers[i], names[name]) {
+				if !strings.Contains(answers[i], names[name]) || strings.Contains(answers[i], "127.0.") {
 					t.Errorf("in %s, %s: got %s, want %s", network, name, answers[i], names[name])
 				}
 			}
@@ -211,6 +240,10 @@ ip address del 192.0.2.77/32 dev lo`)
 			"-x 10.0.0.0":                      "NXDOMAIN",
 			"storage-object-0":                 "NXDOMAIN",
 		})
+		// A new address of a machine is known everywhere after a minute.
+		if got := w.in(remotetest.Behind, "dig +noall +answer @192.0.2.1 example-keeper.k8s.example.org | awk '{print $2}'"); got != "60" {
+			t.Errorf("a name lives for %s seconds", got)
+		}
 		if got := w.in(remotetest.Gateway, "grep -c example.org /var/log/outside-dns || true; grep -c example.com /var/log/outside-dns"); !strings.HasPrefix(got, "0\n") {
 			t.Errorf("the outside was asked about the site's own names: %s", got)
 		}
@@ -227,11 +260,12 @@ ip address del 192.0.2.77/32 dev lo`)
 	})
 
 	t.Run("dhcp", func(t *testing.T) {
+		t.Parallel()
 		w := world{t, w.Machine}
 		w.in(remotetest.Gateway, "nsenter --net=/run/netns/host ip link add new up master bridge type veth peer name new netns behind")
 		got := w.in(remotetest.Behind, `ip link set new up
-dhcpcd --ipv4only --test --timeout 10 new
-dhcpcd --ipv4only --oneshot --hostname=intruder --nohook=resolv.conf --timeout 15 new >/dev/null 2>&1
+dhcpcd --ipv4only --test --timeout 10 new || true # it can crash when it ends
+dhcpcd --ipv4only --oneshot --hostname=intruder --noarp --nohook=resolv.conf --timeout 15 new >/dev/null 2>&1
 ip address show new | grep -o 'inet [0-9.]*'
 ip link del new
 echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
@@ -243,12 +277,14 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 	})
 
 	t.Run("time", func(t *testing.T) {
+		t.Parallel()
 		w := world{t, w.Machine}
 		w.in(remotetest.Behind, "chronyd -Q -t 10 'server 192.0.2.1 iburst'")
 		w.fails(remotetest.Outside, "chronyd -Q -t 3 'server 203.0.113.37 iburst'", "Timeout reached")
 	})
 
 	t.Run("git", func(t *testing.T) {
+		t.Parallel()
 		w := world{t, w.Machine}
 		as := func(key, script string) string {
 			return "export GIT_SSH_COMMAND='ssh -i /keys/" + key + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known'\n" +
@@ -264,6 +300,10 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 		// History stays.
 		w.fails(remotetest.Behind, as("writer", "cd /tmp/w && git commit --quiet --amend --allow-empty -m other && git push --force origin main"), "non-fast-forward")
 		w.fails(remotetest.Behind, as("writer", "cd /tmp/w && git push origin :main"), "deletion prohibited")
+		// A commit without a date, which git itself never makes.
+		w.fails(remotetest.Behind, as("writer", `cd /tmp/w
+bad=$(printf 'tree %s\nauthor x <x> 0 +0000\ncommitter x\n\nbad\n' "$(git rev-parse 'origin/main^{tree}')" | git hash-object -t commit -w --stdin --literally)
+git push origin "$bad:refs/heads/bad"`), "fsck error")
 		// It is for git, and for nothing else.
 		for _, key := range []string{"writer", "reader"} {
 			w.fails(remotetest.Behind, as(key, "$GIT_SSH_COMMAND git@192.0.2.1 id"), "")
@@ -275,6 +315,7 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 	})
 
 	t.Run("images", func(t *testing.T) {
+		t.Parallel()
 		w := world{t, w.Machine}
 		if got := w.in(remotetest.Behind, "curl --silent --fail "+s.URL("images")+"/node"); got != "image" {
 			t.Errorf("got %q", got)
@@ -282,14 +323,20 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 	})
 
 	t.Run("the admin", func(t *testing.T) {
+		t.Parallel()
 		w := world{t, w.Machine}
-		const ssh = "ssh -i /keys/%s -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known admin@192.0.2.1 sudo -n id -u"
+		const ssh = "ssh -i /keys/%s -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null admin@192.0.2.1 sudo -n id -u"
 		if got := w.in(remotetest.Host, fmt.Sprintf(ssh, "writer")); got != "0" {
 			t.Errorf("got %q", got)
 		}
 		w.fails(remotetest.Host, fmt.Sprintf(ssh, "reader"), "Permission denied")
 	})
+}
 
+func TestChangesOfTheGateway(t *testing.T) {
+	w, g := start(t)
+	w.setUp(g)
+	w.populate()
 	t.Run("only what changed starts again", func(t *testing.T) {
 		w := world{t, w.Machine}
 		const since = "systemctl show -P ActiveEnterTimestampMonotonic nautikon-dnsmasq chrony nautikon-images"
@@ -335,7 +382,7 @@ func TestASiteWithARouterAndDNS(t *testing.T) {
 	g := gateway.Gateway{Site: s, DNS: []netip.Addr{netip.MustParseAddr("203.0.113.1")}, Program: program(t)}
 	w.want("made", w.setUp(g), "access", "firewall", "dhcp and dns", "time", "images")
 
-	got := w.in(remotetest.Behind, "dhcpcd --ipv4only --test --timeout 10 card")
+	got := w.in(remotetest.Behind, "dhcpcd --ipv4only --test --timeout 10 card || true") // it can crash when it ends
 	for _, want := range []string{"routers='192.0.2.3'", "domain_name_servers='192.0.2.4'", "ntp_servers='192.0.2.5'"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("there is no %s in\n%s", want, got)

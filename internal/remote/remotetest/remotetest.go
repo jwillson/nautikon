@@ -121,6 +121,7 @@ useradd --create-home --shell /bin/bash nautikon
 echo 'nautikon ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/nautikon
 install -d -o nautikon /home/nautikon/.ssh
 echo '` + public + `' >/home/nautikon/.ssh/authorized_keys
+timeout 60 bash -c 'until busctl status >/dev/null 2>&1; do sleep 0.1; done'
 systemctl --quiet is-system-running --wait || true
 systemctl restart ssh` + door
 	if _, err := podman(t.Context(), private, "exec", "--interactive", m.id, "bash", "-euc", setup); err != nil {

@@ -91,23 +91,26 @@ func TestServices(t *testing.T) {
 
 	t.Run("the run ended before the service knew its new files", func(t *testing.T) {
 		w := world{t, w.Machine}
-		s := echo("two\n")
-		s.Start = "false"
-		if err := s.Make(t.Context(), w.Machine.Machine); err == nil {
-			t.Fatal("no error")
+		broken := func(s service.Service) {
+			t.Helper()
+			w.run("touch /broken")
+			if err := s.Make(t.Context(), w.Machine.Machine); err == nil {
+				t.Fatal("no error")
+			}
+			w.run("rm /broken")
 		}
-		s = echo("two\n")
-		w.want(s, "its settings are not in effect yet")
-		w.make(s)
-		w.want(s, "")
+		one := echo("two\n")
+		one.Start = "[ ! -e /broken ]"
+		broken(one)
+		w.want(one, "its settings are not in effect yet")
+		w.make(one)
+		w.want(one, "")
 
-		// And back again, which has the old note of a service that was fine.
-		s = echo("one\n")
-		s.Start = "false"
-		if err := s.Make(t.Context(), w.Machine.Machine); err == nil {
-			t.Fatal("no error")
-		}
-		w.want(echo("one\n"), "its settings are not in effect yet")
+		// Another way to start it got half way, and then the site file is the old one again.
+		other := one
+		other.Start = "echo half >/run/echo\n" + one.Start
+		broken(other)
+		w.want(one, "its settings are not in effect yet")
 	})
 
 	t.Run("another way to start it", func(t *testing.T) {
