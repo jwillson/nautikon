@@ -37,4 +37,9 @@ The folder holds:
 Run it again after an update: it makes only what is missing, and never changes what is there. Some files can't be made
 before the site has its service machines. `render` lists the ones that are still missing.
 
+`nautikon update` brings a repository that is in use to a new release or a changed site file. It compares three things:
+what the old release gave, what the repository has now, and what the new release gives. If a file that has to change was
+changed by hand, it shows the difference and stops. It never touches `own/` or a secret that is there, and it
+commits nothing, so `git diff` shows everything that it did.
+
 Every disk in the file says what happens to its data, `erase` or `keep`.

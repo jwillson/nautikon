@@ -149,6 +149,13 @@ func TestScratchFilesGoToTheirOwnTierIfThereIsOne(t *testing.T) {
 	}
 }
 
+func TestThePhonesKeepTheirTopics(t *testing.T) {
+	s := example(t, "services:\n  gateway", "services:\n  alerts_prefix: ops\n  gateway")
+	if got := Variables(s)["SITE_NTFY_PREFIX"]; got != "ops" {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestServicesThatTheSiteHas(t *testing.T) {
 	s := example(t)
 	s.Services.Gateway = site.Address{}

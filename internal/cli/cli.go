@@ -24,7 +24,7 @@ func (a App) Run(ctx context.Context, args []string) int {
 		SilenceErrors: true, // printed below, the same way for every command
 		SilenceUsage:  true,
 	}
-	root.AddCommand(initCommand(), checkCommand(), secretsCommand(), renderCommand(), versionCommand(a.BuildInfo))
+	root.AddCommand(initCommand(), checkCommand(), secretsCommand(), renderCommand(), updateCommand(), versionCommand(a.BuildInfo))
 	root.SetOut(a.Stdout)
 	root.SetErr(a.Stderr)
 	// With nil, cobra would read the arguments of the process.

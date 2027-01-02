@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -33,10 +32,7 @@ func renderCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			text := fmt.Sprintf("%s is written, with the values of %s in site/site.yaml.\n", to, s.Name)
-			if len(missing) > 0 {
-				text += "\nThese files are still missing, and what reads them can't start:\n  " + strings.Join(missing, "\n  ") + "\n"
-			}
+			text := fmt.Sprintf("%s is written, with the values of %s in site/site.yaml.\n", to, s.Name) + missingFiles(missing)
 			_, err = fmt.Fprint(cmd.OutOrStdout(), text)
 			return err
 		},

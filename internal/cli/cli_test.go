@@ -174,6 +174,48 @@ Keep a copy of this folder in a safe place. Without its keys nobody can read the
 	}
 }
 
+func TestUpdate(t *testing.T) {
+	dir := t.TempDir()
+	path, repository := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "repository")
+	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for release, text := range map[string]string{"old": "a: 1\n", "new": "a: 2\nb: ../../site/storage/san-ca.crt\n"} {
+		for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
+			if err := os.MkdirAll(filepath.Join(dir, release, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, release, "platform", "a.yaml"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, stderr, code := run(t, "render", "--site", path, "--release", filepath.Join(dir, "old"), "--to", repository); code != 0 {
+		t.Fatal(stderr)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "test"}} {
+		if err := program.Run(t.Context(), program.Cmd{Args: append([]string{"git", "-C", repository}, args...)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update := func(old, release string) (string, string, int) {
+		return run(t, "update", "--site", path, "--old-release", filepath.Join(dir, old), "--release", filepath.Join(dir, release), "--repository", repository)
+	}
+	if stdout, stderr, code := update("old", "old"); code != 0 || stdout != repository+" is up to date already. Nothing was changed.\n" {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+	stdout, stderr, code := update("old", "new")
+	want := repository + ` is updated: 1 files written, 0 removed. Nothing is committed yet.
+Look at it with git diff. When you commit and push it, Flux changes the clusters.
+
+These files are still missing, and what reads them can't start:
+  site/storage/san-ca.crt
+`
+	if code != 0 || stdout != want {
+		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+}
+
 func TestRenderNeedsToKnowWhere(t *testing.T) {
 	if _, stderr, code := run(t, "render"); code != 1 || !strings.Contains(stderr, `"release", "to" not set`) {
 		t.Errorf("code %d, %s", code, stderr)

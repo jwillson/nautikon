@@ -50,6 +50,8 @@ type Site struct {
 		Gateway  Address            `yaml:"gateway"` // the zero value if the site has all its services
 		Keeper   Address            `yaml:"keeper"`  // the same
 		Existing map[Service]string `yaml:"existing"`
+		// The topics of the alerts start with it. Empty for the site's name.
+		AlertsPrefix string `yaml:"alerts_prefix"`
 	} `yaml:"services"`
 	Clusters struct {
 		Management Cluster `yaml:"management"`

@@ -348,6 +348,11 @@ func (k *checker) services() {
 		}
 	}
 
+	if prefix := k.Services.AlertsPrefix; prefix != "" {
+		if bad := badName(prefix); bad != "" {
+			k.add(place{"services", "alerts_prefix"}, "%q can't be services.alerts_prefix: %s", prefix, bad)
+		}
+	}
 	k.required(place{"host", "address"}, k.Host.Address)
 	k.serviceMachine("gateway", k.Services.Gateway, gatewayServices)
 	k.serviceMachine("keeper", k.Services.Keeper, keeperServices)

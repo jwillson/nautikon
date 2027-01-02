@@ -182,6 +182,7 @@ func TestMistakes(t *testing.T) {
 		{"git address in git's short form", "  # What the site has already", "  existing: {git: 'git@git.example.org:platform.git'}\n  # What the site has already", 0, "services.existing.git is not an address that Flux can read, such as ssh://git@git.example.org/platform.git"},
 		{"git address without a path", "  # What the site has already", "  existing: {git: 'ssh://git@git.example.org'}\n  # What the site has already", 0, "services.existing.git is not an address that Flux can read"},
 		{"password in the git address", "  # What the site has already", "  existing: {git: 'https://me:secret@git.example.org/a.git'}\n  # What the site has already", 0, "services.existing.git has a password in it, and everybody who reads the site's repository would see it"},
+		{"bad prefix for the topics", "services:\n", "services:\n  alerts_prefix: My/Site\n", 1, `"My/Site" can't be services.alerts_prefix: use small letters`},
 		{"images without http", "  # What the site has already", "  existing: {images: 192.0.2.53}\n  # What the site has already", 0, "services.existing.images is not an address such as http://images.example.org"},
 		{"alerts with a password", "  # What the site has already", "  existing: {alerts: 'https://me:secret@alerts.example.org'}\n  # What the site has already", 0, "services.existing.alerts has a password in it"},
 		{"address with a query", "  # What the site has already", "  existing: {watchdog: 'https://watchdog.example.org/?a=b'}\n  # What the site has already", 0, "services.existing.watchdog is not an address such as https://watchdog.example.org"},
@@ -360,7 +361,7 @@ func TestASiteWithAllServicesNeedsNoMachineForThem(t *testing.T) {
     git: ssh://git@git.example.org/platform.git
     images: http://images.example.org
     unseal: https://unseal.example.org
-    alerts: https://alerts.example.org`)
+    alerts: https://alerts.example.org  #`)
 	// Nothing would notice when the clusters stop sending alerts.
 	if _, err := read(t, text); err == nil || !strings.Contains(err.Error(), "services.existing.watchdog is missing, and the site has no gateway or keeper that could run it") {
 		t.Errorf("got %v", err)
