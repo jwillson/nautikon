@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -134,7 +135,8 @@ func TestRealMachines(t *testing.T) {
 		after := fmt.Sprintf("%.1f", 1+rand.Float64()*40)
 		out, err := h.run(append([]string{"timeout", "--signal=KILL", after}, h.apply()...)...)
 		t.Logf("killed after %s seconds:\n%s", after, out)
-		if exit, ok := errors.AsType[*program.ExitError](err); err != nil && (!ok || exit.Code != 137 && exit.Code != -1) {
+		// The number depends on who wrote timeout. -1 means that it killed itself too.
+		if exit, ok := errors.AsType[*program.ExitError](err); err != nil && (!ok || !slices.Contains([]int{124, 137, -1}, exit.Code)) {
 			t.Fatal(err)
 		}
 	}
