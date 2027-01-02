@@ -26,8 +26,11 @@ network:
     network: 198.51.100.0/24
     pods: {first: 198.51.100.160, last: 198.51.100.191}  # for pods that use it. Machines stay outside
     fixed: 198.51.100.192/29  # optional: for pods that always have the same address
-  # The network the host is on today. Without router and gateway, its DHCP decides.
-  # optional: interface, the card or bridge that leads there, if the host itself uses another one.
+  # The network the host is on today. Without router and gateway, its DHCP decides. The machines get to the internet
+  # through it, but to no private network outside. optional:
+  #   interface: enp1s0        # the card or bridge that leads there, if the host itself uses another one
+  #   dns: [203.0.113.53]      # the DNS servers there, if the host itself asks other ones
+  #   allow: [203.0.113.0/28]  # private networks that the machines may reach all the same
   uplink: {network: 203.0.113.0/24, router: 203.0.113.1, gateway: 203.0.113.37}
 
 # What has to run before the first cluster. nautikon makes two machines for it.

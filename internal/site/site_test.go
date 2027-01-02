@@ -72,6 +72,7 @@ func TestMistakes(t *testing.T) {
 		{"bad site name", "name: example\n", "name: My Site\n", 0, `"My Site" can't be the site's name`},
 		{"bad zone", "zone: k8s.example.org", "zone: platform..org", 0, `"platform..org" is not a domain name`},
 		{"version without patch", "v1.38.0", "v1.38", 0, `"v1.38" is not a version of Kubernetes, such as v1.38.0`},
+		{"name of a user that the machines have", "user: admin", "user: git", 0, `"git" can't be the name of admin.user: every machine has a user of this name already`},
 		{"bad machine name", "name: storage-object-0", "name: Storage_0", 0, `"Storage_0" can't be a host name`},
 		{"long machine name", "name: storage-object-0", "name: " + strings.Repeat("a", 52), 0, "has more than 51 characters"},
 		{"same name twice", worker, "name: storage-object-0\n", 0, "storage-object-0 is already the name of a machine"},
@@ -109,6 +110,10 @@ func TestMistakes(t *testing.T) {
 		{"gateway with the router's address", "gateway: 203.0.113.37", "gateway: 203.0.113.1", 0, "203.0.113.1 is already network.uplink.router"},
 		{"uplink without a network", "network: 203.0.113.0/24, ", "", 0, "network.uplink.network is missing"},
 		{"uplink through no interface", "uplink: {network", "uplink: {interface: a/b, network", 0, `"a/b" is not the name of a network interface`},
+		{"DNS server by name", "gateway: 203.0.113.37}", "gateway: 203.0.113.37, dns: [dns.example.org]}", 0, `"dns.example.org" is not an IPv4 address`},
+		{"DNS server that is empty", "gateway: 203.0.113.37}", "gateway: 203.0.113.37, dns: ['']}", 0, "network.uplink.dns has an empty line"},
+		{"one address instead of a network", "gateway: 203.0.113.37}", "gateway: 203.0.113.37, allow: [203.0.113.9]}", 0, `"203.0.113.9" is not an IPv4 network`},
+		{"network that is empty", "gateway: 203.0.113.37}", "gateway: 203.0.113.37, allow: ['']}", 0, "network.uplink.allow has an empty line"},
 		{"data disk on a control plane", "192.0.2.61, cpus: 4", "192.0.2.61, data_disk_gib: 40, cpus: 4", 0, "platform-0 has a data_disk_gib, and only workers have one"},
 
 		{"bad name of an address", "{s3: 192.0.2.89}", "{s_3: 192.0.2.89}", 0, `"s_3" can't be the name of an address`},
@@ -119,7 +124,7 @@ func TestMistakes(t *testing.T) {
 		{"half a range", "{first: 192.0.2.70, last: 192.0.2.79}", "{first: 192.0.2.70}", 0, "clusters.platform.load_balancers needs first and last"},
 		{"load balancers over a machine", "last: 192.0.2.79", "last: 192.0.2.81", -35, "192.0.2.81 is in clusters.platform.load_balancers, so something else could get it"},
 		{"served address outside its range", "{gateway: 192.0.2.70,", "{gateway: 192.0.2.69,", 0, "192.0.2.69 is not in clusters.platform.load_balancers"},
-		{"storage pods over a machine", "{first: 198.51.100.160,", "{first: 198.51.100.87,", 48, "198.51.100.87 is in network.storage.pods, so something else could get it"},
+		{"storage pods over a machine", "{first: 198.51.100.160,", "{first: 198.51.100.87,", 51, "198.51.100.87 is in network.storage.pods, so something else could get it"},
 		{"machine with a pod's fixed address", "storage_address: 198.51.100.65", "storage_address: 198.51.100.193", 0, "198.51.100.193 is in network.storage.fixed, so something else could get it"},
 		{"fixed addresses elsewhere", "fixed: 198.51.100.192/29", "fixed: 203.0.113.192/29", 0, "203.0.113.192/29 is not a part of network.storage.network, 198.51.100.0/24"},
 		{"fixed addresses over the pods", "fixed: 198.51.100.192/29", "fixed: 198.51.100.184/29", 0, "network.storage.fixed overlaps with network.storage.pods"},
@@ -189,6 +194,11 @@ func TestMistakes(t *testing.T) {
 		{"images without http", "  # What the site has already", "  existing: {images: 192.0.2.53}\n  # What the site has already", 0, "services.existing.images is not an address such as http://images.example.org"},
 		{"alerts with a password", "  # What the site has already", "  existing: {alerts: 'https://me:secret@alerts.example.org'}\n  # What the site has already", 0, "services.existing.alerts has a password in it"},
 		{"address with a query", "  # What the site has already", "  existing: {watchdog: 'https://watchdog.example.org/?a=b'}\n  # What the site has already", 0, "services.existing.watchdog is not an address such as https://watchdog.example.org"},
+		{"router by name", "  # What the site has already", "  existing: {router: router.example.org}\n  # What the site has already", 0, `"router.example.org" is not an IPv4 address, and services.existing.router has to be one`},
+		{"DHCP server by name", "  # What the site has already", "  existing: {dhcp: dhcp.example.org}\n  # What the site has already", 0, `"dhcp.example.org" is not an IPv4 address`},
+		{"DNS server by name among the services", "  # What the site has already", "  existing: {dns: '2001:db8::53'}\n  # What the site has already", 0, `"2001:db8::53" is not an IPv4 address`},
+		{"time server by name", "  # What the site has already", "  existing: {time: pool.example.org}\n  # What the site has already", 0, `"pool.example.org" is not an IPv4 address`},
+		{"router elsewhere", "  # What the site has already", "  existing: {router: 203.0.113.1}\n  # What the site has already", 0, "203.0.113.1 is not in network.machines, 192.0.2.0/24"},
 		{"unsealing without encryption", "  # What the site has already", "  existing: {unseal: 'http://unseal.example.org'}\n  # What the site has already", 0, "services.existing.unseal is not an address such as https://unseal.example.org"},
 		{"gateway missing", "  gateway: 192.0.2.1  #", "  #", -1, "services.gateway is missing"},
 		{"keeper missing", "  keeper: 192.0.2.12  #", "  #", -2, "services.keeper is missing"},
@@ -225,28 +235,28 @@ const storageNetwork = `  storage:  # optional: a second network, only for stora
 func TestMistakesThatComeTogether(t *testing.T) {
 	tests := []struct{ name, old, new, want string }{
 		{"no storage network", storageNetwork, "", `20: host.rdma_interface is there, and network.storage is missing
-64: storage-block-0 has a storage_address, and network.storage is missing
-71: storage-file-0 has a storage_address, and network.storage is missing
-99: platform-worker-0 has a storage_address, and network.storage is missing`},
-		{"storage role in another cluster", "role: worker\n", "role: object\n", `101: only the storage cluster has machines with the role object
-107: platform-worker-0 has a data_disk_gib, and only workers have one`},
-		{"load balancers over DHCP", "last: 192.0.2.79", "last: 192.0.2.160", `56: 192.0.2.84 is in clusters.platform.load_balancers, so something else could get it
-59: 192.0.2.89 is in clusters.platform.load_balancers, so something else could get it
-61: 192.0.2.81 is in clusters.platform.load_balancers, so something else could get it
-67: 192.0.2.85 is in clusters.platform.load_balancers, so something else could get it
-75: 192.0.2.87 is in clusters.platform.load_balancers, so something else could get it
-78: 192.0.2.90 is in clusters.platform.load_balancers, so something else could get it
-84: 192.0.2.91 is in clusters.platform.load_balancers, so something else could get it
-85: 192.0.2.92 is in clusters.platform.load_balancers, so something else could get it
-96: clusters.platform.load_balancers overlaps with the DHCP range`},
-		{"no control plane", "platform-0, role: control-plane", "platform-0, role: worker", `98: clusters.platform has no control plane
-99: platform-0 has a system disk of 40 GiB, and the images on a platform worker need 60`},
-		{"two file machines of one tier", "name: storage-0, role: control-plane", "name: storage-0, role: file, tier: home, storage_address: 198.51.100.81", `60: clusters.storage has no control plane
-75: the tier home has a file machine already, storage-0`},
-		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `75: clusters.storage.tiers has no tier scratch
-89: the tier home has no file machine`},
-		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `64: storage-block-0 has no tier
-88: the tier home has no block machine`},
+67: storage-block-0 has a storage_address, and network.storage is missing
+74: storage-file-0 has a storage_address, and network.storage is missing
+102: platform-worker-0 has a storage_address, and network.storage is missing`},
+		{"storage role in another cluster", "role: worker\n", "role: object\n", `104: only the storage cluster has machines with the role object
+110: platform-worker-0 has a data_disk_gib, and only workers have one`},
+		{"load balancers over DHCP", "last: 192.0.2.79", "last: 192.0.2.160", `59: 192.0.2.84 is in clusters.platform.load_balancers, so something else could get it
+62: 192.0.2.89 is in clusters.platform.load_balancers, so something else could get it
+64: 192.0.2.81 is in clusters.platform.load_balancers, so something else could get it
+70: 192.0.2.85 is in clusters.platform.load_balancers, so something else could get it
+78: 192.0.2.87 is in clusters.platform.load_balancers, so something else could get it
+81: 192.0.2.90 is in clusters.platform.load_balancers, so something else could get it
+87: 192.0.2.91 is in clusters.platform.load_balancers, so something else could get it
+88: 192.0.2.92 is in clusters.platform.load_balancers, so something else could get it
+99: clusters.platform.load_balancers overlaps with the DHCP range`},
+		{"no control plane", "platform-0, role: control-plane", "platform-0, role: worker", `101: clusters.platform has no control plane
+102: platform-0 has a system disk of 40 GiB, and the images on a platform worker need 60`},
+		{"two file machines of one tier", "name: storage-0, role: control-plane", "name: storage-0, role: file, tier: home, storage_address: 198.51.100.81", `63: clusters.storage has no control plane
+78: the tier home has a file machine already, storage-0`},
+		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `78: clusters.storage.tiers has no tier scratch
+92: the tier home has no file machine`},
+		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `67: storage-block-0 has no tier
+91: the tier home has no block machine`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -372,6 +382,26 @@ func TestASiteWithAllServicesNeedsNoMachineForThem(t *testing.T) {
 	text, _ = change(t, text, "    alerts: https", "    watchdog: https://watchdog.example.org\n    alerts: https")
 	if _, err := read(t, text); err != nil {
 		t.Error(err)
+	}
+}
+
+// The host can do a part of the work, or a server of the site can do several.
+func TestServicesOfOneMachine(t *testing.T) {
+	for _, where := range []string{"192.0.2.2", "192.0.2.3"} {
+		text, _ := change(t, string(Example), "  # What the site has already", "  existing: {router: "+where+", dns: "+where+", time: 198.51.100.3}\n  # What the site has already")
+		s, err := read(t, text)
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		for service, want := range map[Service]string{"router": where, "dns": where, "time": "198.51.100.3", "dhcp": "192.0.2.1"} {
+			if got := s.Server(service).String(); got != want {
+				t.Errorf("%s is %s, want %s", service, got, want)
+			}
+			if got := s.Runs(service); got != (service == "dhcp") {
+				t.Errorf("nautikon runs %s: %v", service, got)
+			}
+		}
 	}
 }
 

@@ -39,6 +39,9 @@ const longestTier = 8
 // services such as Slurm.
 const firstUID, lastUID, longestUser = 1000, 59999, 32
 
+// machineUsers are on the machines before the admin.
+var machineUsers = []string{"root", "nautikon", "git"}
+
 // yamlWords are names that YAML reads as true, false or nothing. A release uses
 // names without quotes.
 var yamlWords = []string{"y", "n", "yes", "no", "on", "off", "true", "false", "null"}
@@ -128,6 +131,8 @@ func (k *checker) general() {
 		k.add(place{"admin", "user"}, "admin.user is missing")
 	} else if bad := badName(k.Admin.User); bad != "" {
 		k.add(place{"admin", "user"}, "%q can't be the name of admin.user: %s", k.Admin.User, bad)
+	} else if slices.Contains(machineUsers, k.Admin.User) {
+		k.add(place{"admin", "user"}, "%q can't be the name of admin.user: every machine has a user of this name already", k.Admin.User)
 	}
 	if len(k.Admin.SSHKeys) == 0 {
 		k.add(place{"admin", "ssh_keys"}, "admin.ssh_keys has no key, so nobody could log in to the machines")
@@ -267,6 +272,12 @@ func (k *checker) uplink() {
 	if name := uplink.Interface; name != "" && !interfaces.MatchString(name) {
 		k.add(at.to("interface"), "%q is not the name of a network interface, such as enp1s0", name)
 	}
+	if slices.Contains(uplink.DNS, Address{}) {
+		k.add(at.to("dns"), "%s has an empty line", at.to("dns"))
+	}
+	if slices.Contains(uplink.Allow, Network{}) {
+		k.add(at.to("allow"), "%s has an empty line", at.to("allow"))
+	}
 	if !uplink.Router.IsValid() && !uplink.Gateway.IsValid() {
 		return
 	}
@@ -333,6 +344,7 @@ func (k *checker) own(at place, a Address, owner string) {
 }
 
 func (k *checker) services() {
+	k.required(place{"host", "address"}, k.Host.Address)
 	at := place{"services", "existing"}
 	known := slices.Concat(gatewayServices, keeperServices, []Service{watchdog})
 	for _, service := range slices.Sorted(maps.Keys(k.Services.Existing)) {
@@ -346,6 +358,10 @@ func (k *checker) services() {
 			k.git(here, where)
 		} else if slices.Contains([]Service{"images", "unseal", "alerts", watchdog}, service) {
 			k.web(here, service, where)
+		} else if ip, err := netip.ParseAddr(where); err != nil || !ip.Is4() {
+			k.add(here, "%q is not an IPv4 address, and %s has to be one", where, here)
+		} else if service == "router" {
+			k.inside(here, Address{ip}, k.Network.Machines, "network.machines")
 		}
 		// One address can have several of the site's services.
 		if ip, err := netip.ParseAddr(where); err == nil && k.claimed[ip] == "" {
@@ -358,7 +374,6 @@ func (k *checker) services() {
 			k.add(place{"services", "alerts_prefix"}, "%q can't be services.alerts_prefix: %s", prefix, bad)
 		}
 	}
-	k.required(place{"host", "address"}, k.Host.Address)
 	k.serviceMachine("gateway", k.Services.Gateway, gatewayServices)
 	k.serviceMachine("keeper", k.Services.Keeper, keeperServices)
 	if _, ok := k.Services.Existing[watchdog]; !ok && !k.Services.Gateway.IsValid() && !k.Services.Keeper.IsValid() {

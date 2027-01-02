@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -40,10 +41,12 @@ type Site struct {
 			Fixed   Network `yaml:"fixed"`   // the zero value if no pod has a fixed address
 		} `yaml:"storage"`
 		Uplink struct {
-			Interface string  `yaml:"interface"` // empty for the one that the host itself uses
-			Network   Network `yaml:"network"`   // the zero value if the site file has no uplink
-			Router    Address `yaml:"router"`    // the zero value if DHCP decides
-			Gateway   Address `yaml:"gateway"`   // the same
+			Interface string    `yaml:"interface"` // empty for the one that the host itself uses
+			Network   Network   `yaml:"network"`   // the zero value if the site file has no uplink
+			Router    Address   `yaml:"router"`    // the zero value if DHCP decides
+			Gateway   Address   `yaml:"gateway"`   // the same
+			DNS       []Address `yaml:"dns"`       // empty for the servers that the host itself asks
+			Allow     []Network `yaml:"allow"`     // private networks that the machines may reach
 		} `yaml:"uplink"`
 	} `yaml:"network"`
 	Services struct {
@@ -153,6 +156,17 @@ func (s *Site) URL(service Service) string {
 		return "http://" + gateway.String() + ":9095"
 	}
 	return ""
+}
+
+// Runs says whether nautikon runs a service, because the site has none of its own.
+func (s *Site) Runs(service Service) bool { return s.Services.Existing[service] == "" }
+
+// Server is where the machines find the router, DHCP, DNS or the time.
+func (s *Site) Server(service Service) Address {
+	if s.Runs(service) {
+		return s.Services.Gateway
+	}
+	return Address{netip.MustParseAddr(s.Services.Existing[service])} // check has parsed it before
 }
 
 // InOrder returns the clusters in the order in which they are built.
