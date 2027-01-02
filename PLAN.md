@@ -292,4 +292,36 @@ What the release asks of nautikon in parts that are still to come (its `clusters
 - **Keycloak's file with the users** carries the name of its realm. nautikon takes that name from the release's own
   `nautikon-realm.json`. The file comes with the rest of the secrets for OpenBao, in milestone 5.
 
+## Milestone 4: how it would work
+
+Not started. These are Claude's proposals, for the maintainer to approve.
+
+1. **The same `nautikon apply` goes on.** Once the management cluster looks after itself, nautikon describes the storage cluster
+   to it, and then the platform cluster. The management cluster installs their machines as it installed its own. It is also the
+   one that changes them later.
+2. **No disk is erased without a yes of its own.** `data: erase` in the site file is the intention, not the yes. Before nautikon
+   writes the first byte, it shows the disk's model, size and serial number, and what is on it, and a person types the disk's
+   name. For a run without a person there is `--erase <path>`. A disk with `data: keep`, and one that a machine has had
+   before, is never erased.
+3. **Erasing needs no root.** An ordinary user may not open a disk, but may give it to a virtual machine. So a small one without
+   a network writes the zeros, and reads the whole disk again. For a fast disk of 2 TB that takes about an hour. If it is
+   stopped, the next run goes on.
+4. **What a machine is for, it knows from its first start:** labels, taints, huge pages, its card in the storage network, and
+   its data disk. Nobody has to add anything to it later, and a machine that is installed again is the same as before.
+5. **nautikon fills the platform's store of secrets once,** from the folder of secrets, with a pass that ends after ten minutes.
+   The store makes itself ready at its first start, and nobody ever gets a root token.
+6. **A changed site file changes the machines,** one after the other: more or fewer of them, and other sizes. A single control
+   plane can't be replaced without the cluster being away, so nautikon says so and waits for a yes.
+
+| Part | What | Proven by |
+|---|---|---|
+| 4a | Erasing disks | Without a yes, nothing is written. Afterwards every byte reads zero. Another disk is never touched |
+| 4b | Machines with disks, a card in the storage network, huge pages, labels and taints | Each machine has what its role needs, and no disk is in two of them |
+| 4c | The storage cluster | Everything that Flux delivers is ready. A machine that is installed again finds its data |
+| 4d | The platform cluster, and its store of secrets | The reference's gates pass |
+| 4e | Changing machines | A service goes on while its machines change |
+
+CI's computer has room for a small storage cluster next to the management cluster, with one machine of each kind. The whole
+release needs a larger computer, and the maintainer decides which one.
+
 Layout, lint rules, CI and releases are the same as in the other four tools.
