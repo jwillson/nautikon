@@ -252,11 +252,14 @@ How the management cluster (3f) works:
 - **Every machine has a small proxy** at `kubernetes:7443`, which knows all control planes. So the cluster's shared address,
   which kube-vip moves from one to another, isn't needed for a start from cold.
 - **If an installation fails, nautikon has it tried again,** once in each run. If a machine only wasn't switched off or on, that
-  takes seconds, so it gets four more tries. It needs them: up to 0.25 Tinkerbell sometimes loses track of its own work there.
+  takes seconds, so it gets four more tries. It needs them: up to 0.26.0 Tinkerbell sometimes loses track of its own work there.
 - **The temporary cluster stops before it hands over,** for good. Then nautikon copies what it knows, with who owns what and
   who has set what. It compares both, and only then may the management cluster begin. So there are never two that look after
   the same machines, and nothing happens to the machines. If that stops anywhere, the next run goes on. Only at the end does
   koptes remove the temporary cluster.
+- **Each controller of the management cluster has to say that it waits,** before it may begin. Now and then the one for
+  Tinkerbell sees its part before it sees that the cluster is paused, and would look again only after ten minutes. Then nautikon
+  takes its wrong note away, and it looks at once.
 - **Cluster API installs every machine that isn't noted as installed,** and erases it with that. So nautikon looks at each of
   these notes before the management cluster may begin, and stops if one is missing.
 - **nautikon gets into the cluster with a certificate that it makes itself** from the folder of secrets, and that ends after

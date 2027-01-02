@@ -124,10 +124,10 @@ func (s *Server) Installing(namespace string) bool {
 	}
 	c := installing{Server: s, namespace: namespace, cluster: found[0]}
 	if kube.At(c.cluster, "spec", "paused") == true {
-		c.pausing("True")
+		c.pausing(true)
 		return c.did
 	}
-	c.pausing("False")
+	c.pausing(false)
 	for _, o := range slices.Concat(c.list(infra, "TinkerbellCluster"), c.list(planes, "KubeadmControlPlane"), c.list(clusters, "MachineDeployment"),
 		c.list(infra, "TinkerbellMachineTemplate"), c.list(bootstrap, "KubeadmConfigTemplate")) {
 		c.owned(o, c.cluster)
@@ -181,15 +181,29 @@ func condition(kind, status, message string) []any {
 	return []any{fields{"type": kind, "status": status, "reason": "Test", "message": message, "lastTransitionTime": "2027-01-01T00:00:00Z"}}
 }
 
+// resting is what a controller notes when it sees whether the cluster is paused. That is never
+// its only note.
+func resting(paused, runs string) fields {
+	return fields{"conditions": slices.Concat(condition("Paused", paused, ""), condition("Running", runs, ""))}
+}
+
 // pausing makes all objects say whether their cluster is paused. Cluster API and CAPT only
 // see that when they look at an object.
-func (c *installing) pausing(status string) {
+func (c *installing) pausing(paused bool) {
 	for _, kind := range [][2]string{
 		{clusters, "Cluster"}, {clusters, "MachineDeployment"}, {clusters, "MachineSet"}, {clusters, "Machine"}, {planes, "KubeadmControlPlane"},
 		{bootstrap, "KubeadmConfig"}, {infra, "TinkerbellCluster"}, {infra, "TinkerbellMachine"},
 	} {
 		for _, o := range c.list(kind[0], kind[1]) {
-			c.says(o, "pausing", fields{"conditions": condition("Paused", status, "")})
+			version, overlooks := c.Overlooks[kind[1]]
+			if paused && (!overlooks || version != "" && version != kube.Text(o, "metadata", "resourceVersion")) {
+				c.says(o, "pausing", resting("True", "False"))
+				continue
+			}
+			c.says(o, "pausing", resting("False", "True"))
+			if paused {
+				c.Overlooks[kind[1]] = kube.Text(c.find(kind[0], kind[1], kube.Text(o, "metadata", "name")), "metadata", "resourceVersion")
+			}
 		}
 	}
 }

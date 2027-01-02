@@ -259,7 +259,7 @@ func (c Cluster) follow(name string, on kube.API, turnOn func(context.Context, [
 			}
 			f, chances := failure{kube.Text(w, "spec", "hardwareRef"), false}, 2
 			if len(problems(kube.List(w, "status", "conditions"))) > 0 {
-				// A machine was not switched off or on. That is quickly tried again, and until 0.26
+				// A machine was not switched off or on. That is quickly tried again, and up to 0.26.0
 				// Tinkerbell sometimes loses track of its own jobs for it:
 				// https://github.com/tinkerbell/tinkerbell/commit/8f989f8d65
 				f.switching, chances = true, 5

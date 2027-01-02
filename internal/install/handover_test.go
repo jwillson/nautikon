@@ -49,7 +49,7 @@ func (p pair) api(s *clustertest.Server, before func(run.Cmd) (run.Cmd, error)) 
 		if s == p.to && slices.Contains(c.Args, "apply") && !p.resting(p.from) {
 			p.t.Error("somebody can still change what nautikon copies")
 		}
-		if s == p.to && slices.Contains(c.Args, "patch") && !p.resting(p.to) {
+		if s == p.to && strings.Contains(strings.Join(c.Args, " "), `"paused":null`) && !p.resting(p.to) {
 			p.t.Error("it goes on before all controllers have seen what there is")
 		}
 		err := run.Run(ctx, c)
@@ -278,6 +278,7 @@ func TestAHandOverThatFails(t *testing.T) {
 	for name, test := range map[string]struct {
 		before func(pair)                        // the hand-over
 		on     func(pair, run.Cmd) (string, int) // what somebody else says about a command on the new cluster, and how often
+		says   string
 		want   string
 	}{
 		// Cluster API would install that machine again, and with it lose what the cluster keeps.
@@ -313,6 +314,11 @@ func TestAHandOverThatFails(t *testing.T) {
 				return "", 0
 			},
 		},
+		// A controller can see an object sooner than the cluster to which it belongs.
+		"overlooked": {
+			before: func(p pair) { p.to.Overlooks = map[string]string{"TinkerbellCluster": ""} },
+			says:   "again    the copy of what the temporary cluster knows: the controller of TinkerbellCluster overlooked didn't know that the cluster is paused\n",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -337,6 +343,9 @@ func TestAHandOverThatFails(t *testing.T) {
 			err := steps.Run(t.Context(), &out, c.HandOver(p.api(p.from, anything), p.api(p.to, somebody)))
 			if test.want == "" && err != nil || test.want != "" && (err == nil || err.Error() != test.want) {
 				t.Errorf("got %v, %s", err, out.String())
+			}
+			if n := strings.Count(out.String(), "again "); !strings.Contains(out.String(), test.says) || (n == 1) != (test.says != "") {
+				t.Errorf("it says %s", out.String())
 			}
 			if all := p.to.List("cluster.x-k8s.io/v1beta2", "Cluster", c.Namespace()); err != nil && len(all) > 0 && kube.At(all[0], "spec", "paused") != true {
 				t.Error("it goes on all the same")

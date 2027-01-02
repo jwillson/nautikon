@@ -257,8 +257,9 @@ func TestRealControllers(t *testing.T) {
 	}
 	for _, m := range r.c.Machines {
 		its := slices.DeleteFunc(strings.Split(r.switched.String(), "\n"), func(line string) bool { return !strings.Contains(line, m.Name) })
-		want := []string{"127.0.0.1 switches " + m.Name + ": ForceOff", "127.0.0.1 lets " + m.Name + " start from the network once", "127.0.0.1 switches " + m.Name + ": On"}
-		if len(its) < 3 || !slices.Equal(its[:3], want) {
+		// Tinkerbell can stop on the way, and begin again.
+		on := slices.Index(its, "127.0.0.1 switches "+m.Name+": On")
+		if on < 2 || its[0] != "127.0.0.1 switches "+m.Name+": ForceOff" || its[on-1] != "127.0.0.1 lets "+m.Name+" start from the network once" {
 			t.Errorf("%s is switched in another way: %q", m.Name, its)
 		}
 	}
@@ -272,6 +273,7 @@ func TestRealControllers(t *testing.T) {
 	time.Sleep(5 * time.Second)
 	stop()
 	r.to.Control()
+	// At once, because then a controller sometimes sees its object before the cluster.
 	r.run(handOver[1])
 	before := r.knows()
 	r.run(handOver[2])

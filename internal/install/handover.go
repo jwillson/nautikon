@@ -71,21 +71,29 @@ func busy(all []any) string {
 		if !strings.Contains(kube.Text(o, "apiVersion"), "cluster.x-k8s.io/") || strings.HasSuffix(kube.Text(o, "kind"), "Template") {
 			continue
 		}
-		if !slices.ContainsFunc(kube.List(o, "status", "conditions"), func(condition any) bool {
-			return kube.Text(condition, "type") == "Paused" && kube.Text(condition, "status") == "True"
-		}) {
+		if !says(o, "True") {
 			return "the controller of " + what(o) + " hasn't seen it yet"
 		}
 	}
 	return ""
 }
 
+// says says whether this is what an object's controller has noted about the pause.
+func says(o any, paused string) bool {
+	return slices.ContainsFunc(kube.List(o, "status", "conditions"), func(condition any) bool {
+		return kube.Text(condition, "type") == "Paused" && kube.Text(condition, "status") == paused
+	})
+}
+
 // copy is the step that tells this cluster everything that the temporary one knows about it.
 func (c Cluster) copy(from, to kube.API) steps.Step {
+	var there []any // when somebody has last looked
 	return steps.Step{
 		Name: "the copy of what the temporary cluster knows",
 		Missing: func(ctx context.Context) (string, error) {
-			there, silent, err := c.known(ctx, to)
+			var silent string
+			var err error
+			there, silent, err = c.known(ctx, to)
 			// Since this cluster looks after itself, it knows more than the temporary one.
 			if err != nil || silent != "" || c.inCharge(there) {
 				return silent, err
@@ -132,6 +140,18 @@ func (c Cluster) copy(from, to kube.API) steps.Step {
 					return errors.Join(fmt.Errorf("%s does not get the same on %s", what(missing[0]), c.called()), err)
 				}
 			}
+		},
+		// A controller can see an object before the cluster. Then it notes that nothing is paused,
+		// and looks again after ten minutes, or when somebody changes the object.
+		Again: func(ctx context.Context) (string, error) {
+			i := slices.IndexFunc(there, func(o any) bool { return says(o, "False") })
+			if i < 0 {
+				return "", nil
+			}
+			group, version, _ := strings.Cut(kube.Text(there[i], "apiVersion"), "/")
+			return "the controller of " + what(there[i]) + " didn't know that the cluster is paused",
+				to.Do(ctx, nil, nil, "patch", strings.Join([]string{kube.Text(there[i], "kind"), version, group}, "."), kube.Text(there[i], "metadata", "name"),
+					"--namespace="+c.Namespace(), "--subresource=status", "--type=merge", "--field-manager=nautikon-handover", `--patch={"status":{"conditions":null}}`)
 		},
 		Within: 5 * time.Minute,
 	}

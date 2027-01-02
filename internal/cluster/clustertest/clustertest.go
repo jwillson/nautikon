@@ -47,6 +47,10 @@ type Server struct {
 	// Stumbles says how often Installing fails to install a machine before it does.
 	Stumbles map[string]int
 
+	// Overlooks has the kinds of objects whose controllers don't notice at first that the
+	// cluster is paused. They look at an object again when it is another version than this one.
+	Overlooks map[string]string
+
 	t      *testing.T
 	client *http.Client
 }
