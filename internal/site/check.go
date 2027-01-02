@@ -147,6 +147,9 @@ func (k *checker) general() {
 		k.add(place{"host", "images"}, "host.images is missing")
 	} else if !path.IsAbs(images) || path.Clean(images) == "/" {
 		k.add(place{"host", "images"}, "%q is not the full path of a folder, such as /var/lib/nautikon", images)
+	} else if strings.ContainsAny(images, " '\"\\$%") {
+		// A service runs from there, and systemd reads these characters in its own way.
+		k.add(place{"host", "images"}, `host.images can't have a space, a quote, \, $ or %% in it`)
 	}
 	if card := k.Host.RDMAInterface; card != "" {
 		at := place{"host", "rdma_interface"}

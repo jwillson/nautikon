@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,9 +16,11 @@ import (
 
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
+	"github.com/jwillson/nautikon/internal/power"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	program "github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/secrets"
+	"github.com/jwillson/nautikon/internal/settings"
 	"github.com/jwillson/nautikon/internal/watchdog"
 )
 
@@ -76,13 +79,14 @@ func TestApply(t *testing.T) {
 	}
 	// libvirt's test driver only says that it starts the machines. These are there.
 	gateway, keeper := remotetest.Gateway(t, key("login"), key("gateway")), remotetest.Keeper(t, key("login"), key("keeper"))
+	w.Systemd = gateway.OnHost
 	system := w.System()
 	system.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		m, ok := map[string]*remotetest.Machine{"192.0.2.1:22": gateway, "192.0.2.12:22": keeper}[address]
+		real, ok := map[string]netip.AddrPort{"192.0.2.1:22": gateway.Address, "192.0.2.12:22": keeper.Address, "192.0.2.2:8623": gateway.Power}[address]
 		if !ok {
 			return nil, errors.New("nautikon calls " + address)
 		}
-		return (&net.Dialer{}).DialContext(ctx, network, m.Address.String())
+		return (&net.Dialer{}).DialContext(ctx, network, real.String())
 	}
 	h, _ := host.Examine(t.Context(), system, w.Site)
 	image := h.File(host.Ubuntu)
@@ -103,7 +107,7 @@ func TestApply(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("%s\n%s", stdout, stderr)
 	}
-	stdout = regexp.MustCompile(`, in \d+m?\d*s`).ReplaceAllString(stdout, "")
+	stdout = strings.ReplaceAll(regexp.MustCompile(`, in \d+m?\d*s`).ReplaceAllString(stdout, ""), w.Site.Host.Images, "FOLDER")
 	const want = `missing  the network example: it is not there
 made     the network example
 ok       Ubuntu 26.04
@@ -139,6 +143,15 @@ missing  unseal on example-keeper: /etc/nautikon/keeper.pem is not there, or not
 made     unseal on example-keeper
 missing  alerts on example-keeper: /usr/local/bin/ntfy is not there, or not as it has to be
 made     alerts on example-keeper
+missing  the power control: FOLDER/power/nautikon is not there, or not as it has to be
+made     the power control
+ok       the way to the power control
+missing  the machine management-0: it is not there
+made     the machine management-0
+missing  the machine management-1: it is not there
+made     the machine management-1
+missing  the machine management-2: it is not there
+made     the machine management-2
 `
 	if stdout != want {
 		t.Errorf("got\n%s\nwant\n%s", stdout, want)
@@ -151,12 +164,13 @@ made     alerts on example-keeper
 		}
 		return got
 	}
-	got := read("/etc/nautikon/keys/git")
-	// nautikon writes to the repository, and the clusters only read it.
-	for line, name := range map[string]string{"restrict ": "login", `restrict,command="git-upload-pack '/srv/git/gitops.git'" `: "storage"} {
-		if !strings.Contains(got, line+key(name).Public+"\n") {
-			t.Errorf("the key %s isn't there as %s:\n%s", name, line, got)
-		}
+	// People and nautikon write to the repository, and the clusters only read it.
+	git := "restrict " + w.Site.Admin.SSHKeys[0] + "\nrestrict " + key("login").Public + "\n"
+	for _, name := range []string{"management", "storage", "platform"} {
+		git += `restrict,command="git-upload-pack '/srv/git/gitops.git'" ` + key(name).Public + "\n"
+	}
+	if got := read("/etc/nautikon/keys/git"); got != git {
+		t.Errorf("git knows the keys\n%s\nwant\n%s", got, git)
 	}
 	// The gateway's watchdog can tell people something on the keeper, and knows it from others.
 	accounts, err := secrets.ForAlerts(folder, w.Site)
@@ -172,8 +186,28 @@ made     alerts on example-keeper
 		t.Errorf("the watchdog knows %+v, %v", config, err)
 	}
 
+	// Whoever is allowed to can switch on just the machine that nautikon has made.
+	control, err := settings.Read[power.Config](filepath.Join(w.Site.Host.Images, "power", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(w.Virsh.Ask(t, "domuuid", "management-0")); got != control.Machines["management-0"] {
+		t.Errorf("management-0 is %s, and the power control knows %v", got, control.Machines)
+	}
+
 	stdout, stderr, code = applyTo(t, w, app, folder)
-	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 20 {
+	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 25 {
 		t.Errorf("the second time: %s\n%s", stdout, stderr)
+	}
+
+	// Some hosts have a firewall. nautikon itself gets past it, but no machine does.
+	if out, err := gateway.In(t.Context(), remotetest.Host, `nft add table inet firewall
+nft add chain inet firewall input '{ type filter hook input priority 0; }'
+nft add rule inet firewall input iifname '"bridge"' tcp dport 8623 reject`); err != nil {
+		t.Fatal(out, err)
+	}
+	stdout, stderr, code = applyTo(t, w, app, folder)
+	if code != 1 || !strings.Contains(stderr, "sudo ufw allow from 192.0.2.0/24 to 192.0.2.2 port 8623 proto tcp") {
+		t.Errorf("behind a firewall: %s\n%s", stdout, stderr)
 	}
 }

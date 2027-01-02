@@ -10,6 +10,8 @@ sudo apt-get install -y -q libvirt-daemon-system libvirt-clients qemu-system-x86
 sudo apt-get install -y -q bind9-dnsutils chrony dhcpcd-base
 "$(dirname "$0")/sops.sh"
 sudo usermod -aG libvirt "$USER"
+# This user's own services are only in the group when their systemd starts after that.
+sudo systemctl restart "user@$UID.service"
 
 # The network outside, as the site file has it, with a way to the internet.
 sudo ip link add outside type bridge

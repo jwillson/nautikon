@@ -40,6 +40,9 @@ type World struct {
 	Refused string // the command that virsh refuses
 	Says    string // and why
 	Before  func() // is called before each program that runs
+	// Systemd runs systemctl and loginctl. Without it the host has none: no test may change
+	// that of this computer.
+	Systemd run.Func
 
 	t    *testing.T
 	text string // the site file
@@ -122,10 +125,16 @@ func (w *World) System() host.System {
 			if w.Refused != "" && slices.Contains(c.Args, w.Refused) {
 				return &run.ExitError{Code: 1, Message: "virsh: exit status 1\n" + w.Says}
 			}
-			if c.Args[0] != "virsh" {
-				return run.Run(ctx, c)
+			switch c.Args[0] {
+			case "virsh":
+				return w.Virsh.Run(ctx, c)
+			case "systemctl", "loginctl":
+				if w.Systemd == nil {
+					return fmt.Errorf("%s: %w", c.Args[0], run.ErrNotFound)
+				}
+				return w.Systemd(ctx, c)
 			}
-			return w.Virsh.Run(ctx, c)
+			return run.Run(ctx, c)
 		},
 		Find:  func(program string) bool { return program != w.Program },
 		Get:   http.DefaultClient.Do,

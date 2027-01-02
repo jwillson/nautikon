@@ -459,6 +459,72 @@ func TestTheKeepersMachine(t *testing.T) {
 	}
 }
 
+// node makes the first machine of the management cluster.
+func (w *world) node() (string, error) {
+	return w.build(func(h *host.Host) []steps.Step {
+		return []steps.Step{h.Network(), h.Node(w.Site.Clusters.Management.Machines[0])}
+	})
+}
+
+// Cluster API turns it on, and Tinkerbell installs it. Here it only gets ready for that.
+func TestTheMachineOfACluster(t *testing.T) {
+	w := newWorld(t)
+	w.qemuImg("--version")
+	got, err := w.node()
+	w.want(got, err, "missing  the machine management-0: it is not there\n", "made     the machine management-0, in ")
+	dir := filepath.Join(w.Site.Host.Images, "machines", "management-0")
+	definition := w.Virsh.Ask(t, "dumpxml", "management-0")
+	w.want(definition, nil,
+		"<vcpu placement='static'>4</vcpu>", "<memory unit='KiB'>8388608</memory>", "<boot dev='network'/>",
+		"<source file='"+dir+"/system.qcow2'/>", "<log file='"+dir+"/console.log' append='on'/>", "<source network='example'/>")
+	if strings.Count(definition, "<disk ") != 1 || strings.Count(definition, "<interface ") != 1 {
+		t.Errorf("got %s", definition)
+	}
+	w.want(w.Virsh.Ask(t, "dominfo", "management-0"), nil, "State:          shut off", "Autostart:      enable")
+	w.want(w.qemuImg("info", filepath.Join(dir, "system.qcow2")), nil, "virtual size: 40 GiB")
+	// Otherwise libvirt would make it, and only root could read it.
+	log := filepath.Join(dir, "console.log")
+	if info, err := os.Stat(log); err != nil || info.Mode() != 0o600 {
+		t.Errorf("got %v, %v", info, err)
+	}
+
+	fine := func(when string) {
+		t.Helper()
+		got, err := w.node()
+		w.want(got, err, "ok       the machine management-0\n")
+		if w.changes() != "" {
+			t.Errorf("%s, it changed something: %s", when, w.changes())
+		}
+	}
+	fine("while it is off")
+	w.Virsh.Ask(t, "start", "management-0")
+	fine("while it is on")
+
+	w.Virsh.Ask(t, "suspend", "management-0")
+	got, err = w.node()
+	w.want(got, err, "missing  the machine management-0: it is paused, as libvirt does when the host's disk is full\n", "made  ")
+	if w.changes() != "resume" {
+		t.Errorf("it did more than let it go on: %s", w.changes())
+	}
+
+	// The cluster is on its disk. What it said last can tell why the machine is gone.
+	w.qemuImg("resize", "-q", filepath.Join(dir, "system.qcow2"), "+1G")
+	if err := errors.Join(os.WriteFile(log, []byte("its last words"), 0o600), os.Chmod(log, 0o400)); err != nil {
+		t.Fatal(err)
+	}
+	w.Virsh.Ask(t, "destroy", "management-0")
+	w.Virsh.Ask(t, "undefine", "management-0")
+	got, err = w.node()
+	w.want(got, err, "missing  the machine management-0: it is not there\n", "made  ")
+	w.want(w.qemuImg("info", filepath.Join(dir, "system.qcow2")), nil, "virtual size: 41 GiB")
+	if text, err := os.ReadFile(log); err != nil || string(text) != "its last words" {
+		t.Errorf("got %q, %v", text, err)
+	}
+	if again := w.Virsh.Ask(t, "dumpxml", "management-0"); again != definition {
+		t.Errorf("first it was\n%s\nand then\n%s", definition, again)
+	}
+}
+
 func TestAMachineThatIsOff(t *testing.T) {
 	w := newWorld(t)
 	i := w.image()
@@ -630,7 +696,14 @@ func TestDNSServers(t *testing.T) {
 // end is what a run panics with that is killed. Nothing after that place runs any more.
 type end struct{}
 
-// until does what gateway does, but the run is killed before its n-th command. It says
+// each makes one machine of each kind.
+func (w *world) each(i host.Download) func(*host.Host) []steps.Step {
+	return func(h *host.Host) []steps.Step {
+		return []steps.Step{h.Network(), h.Machine(w.Site.Gateway(), i, keys), h.Node(w.Site.Clusters.Management.Machines[0])}
+	}
+}
+
+// until does what each does, but the run is killed before its n-th command. It says
 // whether the run got that far.
 func (w *world) until(n int, i host.Download) (killed bool) {
 	w.t.Helper()
@@ -649,7 +722,7 @@ func (w *world) until(n int, i host.Download) (killed bool) {
 			killed = true
 		}
 	}()
-	if err := steps.Run(w.t.Context(), io.Discard, []steps.Step{h.Network(), h.Machine(w.Site.ServiceMachines()[0], i, keys)}); err != nil {
+	if err := steps.Run(w.t.Context(), io.Discard, w.each(i)(h)); err != nil {
 		w.t.Fatal(err)
 	}
 	return false
@@ -658,9 +731,11 @@ func (w *world) until(n int, i host.Download) (killed bool) {
 // state is everything that a run leaves on the host.
 func (w *world) state() string {
 	w.t.Helper()
-	text := w.Virsh.Ask(w.t, "net-dumpxml", "example") + w.Virsh.Ask(w.t, "net-info", "example") +
-		w.Virsh.Ask(w.t, "dumpxml", "--inactive", "example-gateway") + w.Virsh.Ask(w.t, "dominfo", "example-gateway") +
-		strings.Join(list(w.t, w.Site.Host.Images), "\n")
+	text := w.Virsh.Ask(w.t, "net-dumpxml", "example") + w.Virsh.Ask(w.t, "net-info", "example")
+	for _, name := range []string{"example-gateway", "management-0"} {
+		text += w.Virsh.Ask(w.t, "dumpxml", "--inactive", name) + w.Virsh.Ask(w.t, "dominfo", name)
+	}
+	text += strings.Join(list(w.t, w.Site.Host.Images), "\n")
 	text = strings.ReplaceAll(text, w.Site.Host.Images, "FOLDER")
 	return regexp.MustCompile(`(?m)^.*(<uuid>|UUID:|CPU time).*\n|<mac address='52:54:00:[0-9a-f:]+'/>`).ReplaceAllString(text, "")
 }
@@ -676,7 +751,7 @@ func TestARunThatIsKilledAnywhere(t *testing.T) {
 		w := newWorld(t)
 		i := w.image()
 		killed := w.until(n, i)
-		if _, err := w.gateway(i); err != nil {
+		if _, err := w.build(w.each(i)); err != nil {
 			t.Errorf("killed before command %d: %v", n, err)
 		} else if got := w.state(); got != want {
 			t.Errorf("killed before command %d: got\n%s\nwant\n%s", n, got, want)

@@ -26,10 +26,11 @@ type System struct {
 	Dial  remote.Dial                      // nil means over the network
 	Files fs.FS                            // from the top folder on
 	Free  func(path string) (int64, error) // bytes, on the disk with this folder
+	User  int                              // the number of the user who runs nautikon
 }
 
 // ThisSystem is the real host.
-var ThisSystem = System{Run: run.Run, Find: run.Find, Get: http.DefaultClient.Do, Files: os.DirFS("/"), Free: free}
+var ThisSystem = System{Run: run.Run, Find: run.Find, Get: http.DefaultClient.Do, Files: os.DirFS("/"), Free: free, User: os.Getuid()}
 
 func free(path string) (int64, error) {
 	var s syscall.Statfs_t

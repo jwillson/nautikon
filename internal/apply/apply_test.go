@@ -14,6 +14,7 @@ import (
 	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/remote"
 	"github.com/jwillson/nautikon/internal/secrets"
+	"github.com/jwillson/nautikon/internal/site"
 )
 
 // nautikon makes only what the site hasn't got already.
@@ -31,18 +32,21 @@ func TestSteps(t *testing.T) {
 		otherUnseal  = "unseal on example-keeper\n"
 		otherAlerts  = "alerts on example-keeper\n"
 		otherWatches = "watchdog on example-keeper\n"
+		control      = "the power control\n"
+		way          = "the way to the power control\n"
+		management   = "the machine management-0\nthe machine management-1\nthe machine management-2\n"
 	)
 	for _, test := range []struct {
 		name     string
 		old, new string
 		want     string
 	}{
-		{"both", "", "", network + "Ubuntu 26.04\nOpenBao 2.7.4\nntfy 2.41.0\n" + itsMachine + itsServices + other + otherUnseal + otherAlerts},
-		{"no gateway", gateway, "  existing: {" + itsOwn + "}\n", network + "Ubuntu 26.04\nOpenBao 2.7.4\nntfy 2.41.0\n" + other + otherUnseal + otherAlerts + otherWatches},
-		{"no keeper", keeper, "  existing: {" + own + "}\n", network + "Ubuntu 26.04\n" + itsMachine + itsServices},
-		{"only unsealing", keeper, keeper + "  existing: {alerts: 'https://alerts.example.org'}\n", network + "Ubuntu 26.04\nOpenBao 2.7.4\n" + itsMachine + itsServices + other + otherUnseal},
-		{"only alerts", keeper, keeper + "  existing: {unseal: 'https://unseal.example.org'}\n", network + "Ubuntu 26.04\nntfy 2.41.0\n" + itsMachine + itsServices + other + otherAlerts},
-		{"nothing", gateway + keeper, "  existing: {" + itsOwn + ", " + own + ", watchdog: 'https://watchdog.example.org'}\n", network},
+		{"both", "", "", network + "Ubuntu 26.04\nOpenBao 2.7.4\nntfy 2.41.0\n" + itsMachine + itsServices + other + otherUnseal + otherAlerts + control + way + management},
+		{"no gateway", gateway, "  existing: {" + itsOwn + "}\n", network + "Ubuntu 26.04\nOpenBao 2.7.4\nntfy 2.41.0\n" + other + otherUnseal + otherAlerts + otherWatches + control + way + management},
+		{"no keeper", keeper, "  existing: {" + own + "}\n", network + "Ubuntu 26.04\n" + itsMachine + itsServices + control + way + management},
+		{"only unsealing", keeper, keeper + "  existing: {alerts: 'https://alerts.example.org'}\n", network + "Ubuntu 26.04\nOpenBao 2.7.4\n" + itsMachine + itsServices + other + otherUnseal + control + way + management},
+		{"only alerts", keeper, keeper + "  existing: {unseal: 'https://unseal.example.org'}\n", network + "Ubuntu 26.04\nntfy 2.41.0\n" + itsMachine + itsServices + other + otherAlerts + control + way + management},
+		{"nothing", gateway + keeper, "  existing: {" + itsOwn + ", " + own + ", watchdog: 'https://watchdog.example.org'}\n", network + control + management},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			w := hosttest.New(t)
@@ -69,6 +73,26 @@ func TestSteps(t *testing.T) {
 	}
 }
 
+func TestTheWayToThePowerControl(t *testing.T) {
+	w := hosttest.New(t)
+	for _, test := range []struct {
+		name, says string // the machine
+		err        error
+		want       string // in the error
+	}{
+		{name: "it refuses whoever isn't of the management cluster", says: "403"},
+		{name: "a firewall", says: "000", want: "sudo ufw allow from 192.0.2.0/24 to 192.0.2.2 port 8623 proto tcp"},
+		{name: "it lets everybody in", says: "200", want: "answers example-gateway with 200"},
+		{name: "the machine is off", err: errors.New("it doesn't answer"), want: "it doesn't answer"},
+	} {
+		step := Site{Site: w.Site}.way("example-gateway", func(context.Context, string, io.Reader) (string, error) { return test.says, test.err })
+		missing, err := step.Missing(t.Context())
+		if missing != "" || (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: got %q, %v, want %q", test.name, missing, err, test.want)
+		}
+	}
+}
+
 func TestStarted(t *testing.T) {
 	for _, test := range []struct {
 		name, says string // the machine
@@ -88,7 +112,11 @@ func TestStarted(t *testing.T) {
 		{name: "it is off", err: errors.New("it doesn't answer"), missing: "it doesn't answer"},
 		{name: "another machine", err: &remote.OtherMachineError{Name: "example-gateway", Address: netip.MustParseAddr("192.0.2.1")}, want: "another machine than example-gateway"},
 	} {
-		step := started("example-gateway", !test.noDisk, func(context.Context, string, io.Reader) (string, error) { return test.says, test.err })
+		machine := site.Machine{Name: "example-gateway", DataDiskGiB: 40}
+		if test.noDisk {
+			machine.DataDiskGiB = 0
+		}
+		step := started(machine, func(context.Context, string, io.Reader) (string, error) { return test.says, test.err })
 		missing, err := step.Missing(t.Context())
 		if missing != test.missing || (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: got %q, %v, want %q and %q", test.name, missing, err, test.missing, test.want)

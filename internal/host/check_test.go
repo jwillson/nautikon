@@ -468,10 +468,10 @@ func TestWhatNautikonMadeIsNotInTheWay(t *testing.T) {
 func TestTheFolderForTheDisks(t *testing.T) {
 	t.Run("isn't there", func(t *testing.T) {
 		w := newWorld(t)
-		dir := filepath.Join(w.Site.Host.Images, "the disks")
+		dir := filepath.Join(w.Site.Host.Images, "disks")
 		w.Edit("images: "+w.Site.Host.Images, "images: "+dir)
 		missing, _ := w.examine()
-		if want := "\n  sudo install -d -o $USER -m 0711 '" + dir + "'"; len(missing) != 1 || !strings.Contains(missing[0].Error(), want) {
+		if want := "\n  sudo install -d -o $USER -m 0711 " + dir; len(missing) != 1 || !strings.Contains(missing[0].Error(), want) {
 			t.Errorf("got %q, want %q", missing, want)
 		}
 	})
@@ -482,7 +482,7 @@ func TestTheFolderForTheDisks(t *testing.T) {
 		w := newWorld(t)
 		w.Edit("images: "+w.Site.Host.Images, "images: /usr")
 		missing, _ := w.examine()
-		if want := "\n  sudo chown $USER '/usr'"; len(missing) != 1 || !strings.Contains(missing[0].Error(), want) {
+		if want := "\n  sudo chown $USER /usr"; len(missing) != 1 || !strings.Contains(missing[0].Error(), want) {
 			t.Errorf("got %q, want %q", missing, want)
 		}
 	})
@@ -501,20 +501,20 @@ func TestTheFolderForTheDisks(t *testing.T) {
 	t.Run("is a link to one that is closed to QEMU", func(t *testing.T) {
 		w := newWorld(t)
 		link := filepath.Join(w.Site.Host.Images, "link")
-		target := filepath.Join(hosttest.NewFolder(t), "closed")
+		target := filepath.Join(hosttest.NewFolder(t), "it's closed")
 		if err := errors.Join(os.Mkdir(target, 0o700), os.Symlink(target, link)); err != nil {
 			t.Fatal(err)
 		}
 		w.Virsh.QEMU = "+64055:+992"
 		w.Edit("images: "+w.Site.Host.Images, "images: "+link)
 		missing, _ := w.examine()
-		if want := "\n  setfacl -m u:64055:x '" + target + "'"; len(missing) != 1 || !strings.Contains(missing[0].Error(), want) {
+		if want := "\n  setfacl -m u:64055:x " + run.Quote(target); len(missing) != 1 || !strings.Contains(missing[0].Error(), want) {
 			t.Errorf("got %q, want %q", missing, want)
 		}
 	})
 	t.Run("is closed to QEMU", func(t *testing.T) {
 		w := newWorld(t)
-		home := filepath.Join(w.Site.Host.Images, "it's home")
+		home := filepath.Join(w.Site.Host.Images, "home")
 		dir := filepath.Join(home, "disks")
 		if err := os.MkdirAll(dir, 0o711); err != nil {
 			t.Fatal(err)
@@ -523,9 +523,9 @@ func TestTheFolderForTheDisks(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.Virsh.QEMU = "+64055:+992"
-		w.Edit("images: "+w.Site.Host.Images, `images: "`+dir+`"`)
+		w.Edit("images: "+w.Site.Host.Images, "images: "+dir)
 		missing, _ := w.examine()
-		want := "\n  setfacl -m u:64055:x '" + strings.ReplaceAll(home, "'", `'\''`) + "'"
+		want := "\n  setfacl -m u:64055:x " + run.Quote(home)
 		if len(missing) != 1 || !strings.HasSuffix(missing[0].Error(), want) {
 			t.Fatalf("got %q, want only %q", missing, want)
 		}

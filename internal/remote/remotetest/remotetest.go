@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,7 +34,7 @@ import (
 const containerfile = `
 FROM docker.io/library/ubuntu:26.04
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get -qq update && apt-get -qq install -y --no-install-recommends \
-    systemd systemd-sysv systemd-resolved dbus openssh-server sudo iproute2 chrony git nftables curl \
+    systemd systemd-sysv systemd-resolved libpam-systemd dbus openssh-server sudo iproute2 chrony git nftables curl \
     bind9-dnsutils ca-certificates dnsmasq-base dhcpcd-base iputils-ping netcat-openbsd >/dev/null \
  && mkdir /packages && cd /packages && apt-get -qq download dnsmasq-base && dpkg -x *.deb /opt/outside \
  && { dpkg-deb -f *.deb && echo "Filename: ./$(ls *.deb)" && echo "Size: $(stat -c %s *.deb)" \
@@ -46,15 +47,24 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get -qq update && apt-get -qq i
 # runs from another path: AppArmor would know the real one and keep systemd from stopping it.
 RUN cp /usr/sbin/chronyd /opt/chronyd && mkdir /etc/systemd/system/chrony.service.d \
  && printf '[Unit]\nConditionVirtualization=\n[Service]\nExecStart=\nExecStart=!/opt/chronyd -n -x -F 1\n' >/etc/systemd/system/chrony.service.d/test.conf
+# This is for the site's host, whose virtual machines are files here: the name is the UUID, and the text says on or off.
+# Only root gets a systemd of its own, because each one needs many inotify instances.
+RUN printf '%s\n' '#!/bin/bash' 'mkdir -p /run/virtual; cd /run/virtual' 'case "$3 $4" in' \
+    '"list --all") ls;;' '"list --uuid") grep -lx on * || true;;' 'domstate*) sed "s/on/running/; s/off/shut off/" "$4";;' \
+    'start*) echo on >"$4";;' 'destroy*|shutdown*) echo off >"$4";;' 'esac' >/usr/local/bin/virsh && chmod +x /usr/local/bin/virsh \
+ && sed -i /pam_systemd/d /etc/pam.d/common-session \
+ && mkdir -p /etc/systemd/system/user@.service.d && printf '[Service]\nNetworkNamespacePath=/run/netns/host\n' >/etc/systemd/system/user@.service.d/test.conf
 # cloud-init has nothing to do here, and says so.
 RUN printf '#!/bin/sh\necho "{\\"status\\": \\"done\\"}"\n' >/usr/bin/cloud-init && chmod +x /usr/bin/cloud-init
 CMD ["/sbin/init"]
 `
 
-// Machine is a service machine of the example site, with three networks around it.
+// Machine is a service machine of the example site, with three networks around it. One of
+// them is the site's host, which has a systemd for root's own services.
 type Machine struct {
 	remote.Machine
-	id string
+	Power netip.AddrPort // leads to the host's power control, from the host itself
+	id    string
 }
 
 // The networks.
@@ -110,9 +120,12 @@ at host ip link add behind up master bridge type veth peer name card netns behin
 at behind ip link set card up
 `
 
-// door lets the test in to the machine's ssh, as if it came from the site's host.
-const door = `
-systemd-run --quiet --unit=door --socket-property=ListenStream=/door/ssh nsenter --net=/run/netns/host /usr/lib/systemd/systemd-socket-proxyd %s:22
+// doors let the test in to the machine's ssh, and to the power control, as if it came from
+// the site's host.
+const doors = `
+door() { systemd-run --quiet --unit="door-$1" --socket-property=ListenStream="/door/$1" nsenter --net=/run/netns/host /usr/lib/systemd/systemd-socket-proxyd "$2"; }
+door ssh %s:22
+door power 192.0.2.2:8623
 `
 
 // Gateway starts the machine with the addresses 192.0.2.1 and 203.0.113.37. It goes when
@@ -139,8 +152,9 @@ func start(t *testing.T, k kind, keys []secrets.SSHKey) *Machine {
 	login, host := keys[0], keys[1]
 	wait(t)
 	dir := t.TempDir()
+	all := filepath.Dir(dir) // what the test keeps in such folders has the same path in the machine
 	// The time limit is for a test that was killed.
-	id, err := podman(t.Context(), "", "run", "--detach", "--rm", "--timeout=900", "--privileged", "--systemd=always", "--network=none", "--volume="+dir+":/door", image)
+	id, err := podman(t.Context(), "", "run", "--detach", "--rm", "--timeout=900", "--privileged", "--systemd=always", "--network=none", "--volume="+dir+":/door", "--volume="+all+":"+all, image)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,13 +176,14 @@ mount -t tmpfs data /srv
 timeout 60 bash -c 'until busctl status >/dev/null 2>&1; do sleep 0.1; done' ||
 	{ echo "systemd doesn't start. Perhaps this user has too many inotify instances: see fs.inotify.max_user_instances"; exit 1; }
 systemctl --quiet is-system-running --wait || true
-systemctl restart ssh` + fmt.Sprintf(door, k.address)
+systemctl restart ssh` + fmt.Sprintf(doors, k.address)
 	if _, err := podman(t.Context(), host.Private, "exec", "--interactive", m.id, "bash", "-euc", setup); err != nil {
 		t.Fatal(err)
 	}
 	m.Machine = remote.Machine{
 		Name: k.name, Address: forward(t, filepath.Join(dir, "ssh")), User: "nautikon", Login: login, HostKey: host.PublicKey(),
 	}
+	m.Power = forward(t, filepath.Join(dir, "power"))
 	return m
 }
 
@@ -216,6 +231,16 @@ func (m *Machine) In(ctx context.Context, network, script string) (string, error
 		args = append(args, "nsenter", "--net=/run/netns/"+network)
 	}
 	return podman(ctx, "", append(args, "bash", "-euo", "pipefail", "-c", script)...)
+}
+
+// OnHost is a run.Func that runs a program on the site's host, as root.
+func (m *Machine) OnHost(ctx context.Context, c run.Cmd) error {
+	args := []string{"podman", "exec", "--interactive"}
+	for _, variable := range c.Env {
+		args = append(args, "--env="+variable)
+	}
+	c.Args, c.Env = slices.Concat(args, []string{m.id, "nsenter", "--net=/run/netns/host"}, c.Args), nil
+	return run.Run(ctx, c)
 }
 
 // forward returns an address that leads to a socket.

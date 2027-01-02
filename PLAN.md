@@ -186,6 +186,24 @@ How the keeper (3c) works:
 - **It also brings the alerts of the storage and the management cluster to people.** Only the platform can do that by itself. In
   the reference, nobody hears of them.
 
+How the power control (3d) works:
+
+- **It is nautikon itself,** as a service of the user's own systemd on the host, so nobody has to be root. It goes on when the
+  user logs out. It speaks Redfish, which Tinkerbell knows from real servers, and can only list the clusters' machines, say
+  whether one is on, and switch it. The plan asks for a proof with the client that Tinkerbell uses: that is `test/bmclib`.
+- **It knows a machine by its UUID.** So nobody can switch somebody else's machine that has got the same name.
+- **Only the management cluster gets an answer,** and only with the password from the folder of secrets. Each `nautikon apply`
+  asks from the gateway, which has to be refused. If a firewall on the host is in the way, nautikon says how to open it.
+- **The clusters' machines ask the network first,** and start from their disk if nobody there has something for them. That is how
+  Tinkerbell installs a machine, and does it again later. They have no Secure Boot, because what Tinkerbell sends isn't
+  signed. Once a machine is there, its disk stays, whatever happens to the machine.
+- **One gap is Tinkerbell's.** Up to 0.26.0 it doesn't check the certificate of a power control, so a machine in the same network
+  that claims the host's address would get the password. The fix is on its main branch since 2026-12-09, and the client in it
+  accepts nautikon's certificate and refuses another one (tried with bmclib 2.3.6). nautikon's first release takes a
+  Tinkerbell with that fix. Its objects for the machines then also need `providerOptions.providers: [gofish]`, or it tries
+  other protocols too, which check nothing. If there is no such release by then, a network filter of libvirt can refuse
+  whoever claims the host's address.
+
 What the release asks of nautikon in parts that are still to come:
 
 - **The machines of the clusters** need labels and a taint, all under `nautikon/`: `storage-network=true` for a worker on the

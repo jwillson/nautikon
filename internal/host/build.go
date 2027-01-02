@@ -91,8 +91,18 @@ type Keys struct {
 	Machine secrets.SSHKey // the machine's
 }
 
-// Machine is the step that makes a machine for some of the site's services.
+// Machine is the step that makes a machine for some of the site's services, and starts it.
 func (h *Host) Machine(m site.Machine, i Download, k Keys) steps.Step {
+	return h.machine(m, true, func(ctx context.Context) error { return h.defineMachine(ctx, m, i, k) })
+}
+
+// Node is the step that makes a machine for one of the clusters. It stays as it is, on or
+// off: Cluster API starts it, and Tinkerbell then installs it.
+func (h *Host) Node(m site.Machine) steps.Step {
+	return h.machine(m, false, func(ctx context.Context) error { return h.defineNode(ctx, m) })
+}
+
+func (h *Host) machine(m site.Machine, runs bool, define func(context.Context) error) steps.Step {
 	var own libvirt.Machine
 	return steps.Step{
 		Name: "the machine " + m.Name,
@@ -109,7 +119,7 @@ func (h *Host) Machine(m site.Machine, i Download, k Keys) steps.Step {
 			switch {
 			case own.UUID == "":
 				return "it is not there", nil
-			case !own.Running:
+			case runs && !own.Running:
 				return "it is off", nil
 			case own.Paused:
 				return "it is paused, as libvirt does when the host's disk is full", nil
@@ -121,7 +131,7 @@ func (h *Host) Machine(m site.Machine, i Download, k Keys) steps.Step {
 		Make: func(ctx context.Context) error {
 			if own.UUID == "" {
 				own.UUID = h.uuid(m.Name)
-				if err := h.define(ctx, m, i, k, own.UUID); err != nil {
+				if err := define(ctx); err != nil {
 					return err
 				}
 			}
@@ -133,7 +143,7 @@ func (h *Host) Machine(m site.Machine, i Download, k Keys) steps.Step {
 			if own.Paused {
 				return h.libvirt.Resume(ctx, own.UUID)
 			}
-			if !own.Running {
+			if runs && !own.Running {
 				return h.libvirt.Start(ctx, own.UUID)
 			}
 			return nil
@@ -141,9 +151,9 @@ func (h *Host) Machine(m site.Machine, i Download, k Keys) steps.Step {
 	}
 }
 
-// define makes the disks of a machine, and then the machine. What is on its data disk
-// stays: the machine can be a new one for an old site.
-func (h *Host) define(ctx context.Context, m site.Machine, i Download, k Keys, uuid string) error {
+// defineMachine makes the disks of a machine for services, and then the machine. What is
+// on its data disk stays.
+func (h *Host) defineMachine(ctx context.Context, m site.Machine, i Download, k Keys) error {
 	system := h.disk(m.Name, "system")
 	start := filepath.Join(filepath.Dir(system), "seed.iso")
 	outside, inside := h.cards(m)
@@ -169,17 +179,48 @@ func (h *Host) define(ctx context.Context, m site.Machine, i Download, k Keys, u
 	if m.DataDiskGiB > 0 {
 		data := h.disk(m.Name, "data")
 		disks = append(disks, libvirt.Disk{File: data, Serial: "data"})
-		if _, err := os.Stat(data); errors.Is(err, fs.ErrNotExist) {
-			if err := h.create(ctx, data, m.DataDiskGiB); err != nil {
-				return err
-			}
-		} else if err != nil {
+		if err := h.keep(ctx, data, m.DataDiskGiB); err != nil {
 			return err
 		}
 	}
 	return h.libvirt.Define(ctx, libvirt.Spec{
-		Name: m.Name, UUID: uuid, CPUs: int(m.CPUs), Memory: int(m.MemoryGiB), Disks: disks, Seed: start, Cards: outside,
+		Name: m.Name, UUID: h.uuid(m.Name), CPUs: int(m.CPUs), Memory: int(m.MemoryGiB), Disks: disks, Seed: start, Cards: outside,
 	})
+}
+
+// defineNode makes the disk of a cluster's machine, and then the machine. Once Tinkerbell
+// has installed it, the disk has a part of the cluster on it, and it stays.
+func (h *Host) defineNode(ctx context.Context, m site.Machine) error {
+	system := h.disk(m.Name, "system")
+	log := filepath.Join(filepath.Dir(system), "console.log")
+	if err := folder(filepath.Dir(system)); err != nil {
+		return err
+	}
+	// libvirt would make it too, but so that only root can read it. It can do that later,
+	// when the file gets too long.
+	if file, err := os.OpenFile(log, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+		if err := file.Close(); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if err := h.keep(ctx, system, m.SystemDiskGiB); err != nil {
+		return err
+	}
+	outside, _ := h.cards(m)
+	return h.libvirt.Define(ctx, libvirt.Spec{
+		Name: m.Name, UUID: h.uuid(m.Name), CPUs: int(m.CPUs), Memory: int(m.MemoryGiB), Netboot: true, Log: log,
+		Disks: []libvirt.Disk{{File: system, Serial: "system"}}, Cards: outside,
+	})
+}
+
+// keep makes an empty disk if there is none. The machine can be a new one for an old site.
+func (h *Host) keep(ctx context.Context, path string, size site.Count) error {
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return h.create(ctx, path, size)
 }
 
 // create makes an empty disk, or one that only holds what differs from another.
@@ -232,8 +273,10 @@ func (h *Host) mac(words ...string) string {
 	return fmt.Sprintf("52:54:00:%02x:%02x:%02x", b[0], b[1], b[2])
 }
 
-func (h *Host) uuid(machine string) string {
-	b := h.fixed(machine)
+func (h *Host) uuid(machine string) string { return uuid(h.fixed(machine)) }
+
+// uuid makes one of a sum.
+func uuid(b []byte) string {
 	b[6], b[8] = b[6]&0x0f|0x80, b[8]&0x3f|0x80 // version 8: whoever makes it says what it means
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }

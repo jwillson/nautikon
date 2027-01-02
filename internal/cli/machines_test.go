@@ -82,6 +82,16 @@ func (h realHost) nautikon(command string, more ...string) []string {
 	return append([]string{os.Args[0], command, "--site", h.folder + "/site.yaml"}, more...)
 }
 
+// site reads the site file again.
+func (h realHost) site() *site.Site {
+	h.Helper()
+	s, err := site.Read(h.folder + "/site.yaml")
+	if err != nil {
+		h.Fatal(err)
+	}
+	return s
+}
+
 func (h realHost) apply() []string { return h.nautikon("apply", "--secrets", h.folder+"/secrets") }
 
 func (h realHost) virsh(args ...string) {
@@ -104,6 +114,10 @@ systemctl --no-pager --lines=0 status 'nautikon-*'
 journalctl --boot --unit='nautikon-*' --no-pager --lines=60 | grep -v '{"auth"'`))
 		h.Logf("%s: %v\n%s", name, err, out)
 	}
+	out, err := h.run("bash", "-c", `sudo journalctl --no-pager --lines=40 _SYSTEMD_USER_UNIT=nautikon-small-power.service
+echo; echo "What management-0 says:"
+tail -c 4000 /srv/nautikon/machines/management-0/console.log | cat -v`)
+	h.Logf("the host: %v\n%s", err, out)
 }
 
 // The networks of the test: behind the gateway, where the site's machines are, and
@@ -144,11 +158,7 @@ func (h realHost) works(commits string) {
 // tells sends an alert as the platform does. People read it outside, by the keeper's name.
 func (h realHost) tells(text string) {
 	h.Helper()
-	s, err := site.Read(h.folder + "/site.yaml")
-	if err != nil {
-		h.Fatal(err)
-	}
-	accounts, err := secrets.ForAlerts(h.folder+"/secrets", s)
+	accounts, err := secrets.ForAlerts(h.folder+"/secrets", h.site())
 	if err != nil {
 		h.Fatal(err)
 	}
@@ -215,6 +225,34 @@ func (h realHost) watchdog(knows bool, what string) {
 		not = "! "
 	}
 	h.in(behind, "for i in {1..120}; do page=$(curl --silent --show-error --fail http://192.0.2.1:9095/); if "+not+"grep --quiet --fixed-strings "+program.Quote(what)+` <<<"$page"; then exit; fi; sleep 1; done; echo "the watchdog says: $page"; exit 1`)
+}
+
+// switches turns the management cluster's machine on, as Tinkerbell does, and off again. Nobody
+// has something for it to start yet, neither the network nor its disk.
+func (h realHost) switches() {
+	h.Helper()
+	secret, err := secrets.ForPower(h.folder+"/secrets", h.site())
+	if err != nil {
+		h.Fatal(err)
+	}
+	login := "nautikon:" + secret.Password
+	reset := func(kind string) {
+		h.Helper()
+		h.in(behind, "ip address flush dev card; ip address add 192.0.2.41/24 dev card\n"+
+			"curl --silent --show-error --fail --user "+login+" --cacert "+h.folder+"/secrets/site/management/bmc-ca.crt --data '{\"ResetType\": \""+kind+"\"}' "+
+			"https://192.0.2.2:8623/redfish/v1/Systems/management-0/Actions/ComputerSystem.Reset")
+	}
+	reset("On")
+	said := h.must("bash", "-c", `cd /srv/nautikon/machines/management-0
+for i in {1..180}; do if grep -a -q 'No bootable' console.log; then break; fi; sleep 1; done
+tr -d '\0\r' <console.log | sed 's/\x1b\[[0-9;]*[A-Za-z]//g'`)
+	if !strings.Contains(said, "PXE over IPv4") || strings.Contains(said, "PXE over IPv6") || !strings.Contains(said, "No bootable") {
+		h.Errorf("management-0 says\n%s", said)
+	}
+	reset("ForceOff")
+	if state := h.must("virsh", "--connect", "qemu:///system", "domstate", "management-0"); !strings.Contains(state, "shut off") {
+		h.Errorf("management-0 is %s", state)
+	}
 }
 
 // TestRealMachines builds the site of test/site.yaml with real virtual machines. This needs a
@@ -298,6 +336,7 @@ sudo ip -n people route add 192.0.2.0/24 via 203.0.113.37`)
 		t.Error("the platform's store doesn't open by itself")
 	}
 	h.watchdog(false, "[keeper]")
+	h.switches()
 
 	// The gateway does all of it again after a power cut, without nautikon.
 	h.virsh("destroy", "small-gateway")

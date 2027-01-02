@@ -1,8 +1,9 @@
 # nautikon
 opinionated kubernetes platform stack, tailored for hpc/ml/ai
 
-**Early work.** nautikon can check the description of a site, make its git repository, and build its network and the two
-machines that have to run before the clusters. The clusters are still to come. [PLAN.md](PLAN.md) says what is next.
+**Early work.** nautikon can check the description of a site, make its git repository, and build what the clusters need
+before they exist: a network, two machines with services, and a way to switch the clusters' machines on and off. The clusters
+are still to come. [PLAN.md](PLAN.md) says what is next.
 
 ## Try it
 
@@ -57,7 +58,18 @@ leaves out. `<site>-gateway` does this:
 
 The git repository and the images are on a disk of their own, which a new gateway takes over. The keeper needs none, because
 all that it knows is in the folder of secrets. `apply` doesn't change the size or the addresses of a machine that is there. To
-change them, remove the machine with `virsh` and delete its `system.qcow2`. The next `apply` makes it again.
+change them for one of these two, remove the machine with `virsh` and delete its `system.qcow2`. The next `apply` makes it
+again.
+
+The management cluster will install the clusters' machines and switch them on and off, as if they were real servers. For
+that, `apply` makes two things on the host:
+
+- **A power control.** It is one of your own services in systemd, `nautikon-<site>-power`. It needs no root, goes on when you log
+  out, and starts with the host. It listens only on the host's address in the machines' network, at port 8623, knows only
+  the clusters' machines, and answers only the management cluster. Who switched what is in its log:
+  `journalctl --user --unit nautikon-<site>-power`.
+- **The machines of the management cluster,** which are off and empty until the next part of nautikon is there. What such a
+  machine says while it starts is in `machines/<name>/console.log` in the folder `host.images`.
 
 If the site has its own ntfy server, write its tokens into `keys/alerts.yaml`, as `platform: {token: tk_…}` and
 `watchdog: {token: tk_…}`. The server also needs [this template](internal/machines/files/alert.yml) under the name

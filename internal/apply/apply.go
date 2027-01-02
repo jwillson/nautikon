@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/machines"
+	"github.com/jwillson/nautikon/internal/power"
 	"github.com/jwillson/nautikon/internal/remote"
 	"github.com/jwillson/nautikon/internal/secrets"
 	"github.com/jwillson/nautikon/internal/service"
@@ -31,17 +33,35 @@ type Site struct {
 
 // Steps returns everything that the site needs, one after the other.
 func (s Site) Steps() ([]steps.Step, error) {
-	all := []steps.Step{s.Host.Network()}
+	services, on, err := s.services()
+	if err != nil {
+		return nil, err
+	}
+	control, err := secrets.ForPower(s.Secrets, s.Site)
+	if err != nil {
+		return nil, err
+	}
+	all := slices.Concat([]steps.Step{s.Host.Network()}, services, []steps.Step{s.Host.Power(control, s.Program)})
+	if len(on) > 0 {
+		all = append(all, s.way(on[0].Name, on[0].Run))
+	}
+	for _, m := range s.Clusters.Management.Machines {
+		all = append(all, s.Host.Node(m))
+	}
+	return all, nil
+}
+
+// services returns the steps for what has to run before the first cluster, and the machines
+// on which it does.
+func (s Site) services() (all []steps.Step, on []remote.Machine, err error) {
 	if len(s.ServiceMachines()) == 0 {
-		return all, nil
+		return nil, nil, nil
 	}
 	keys := map[string]secrets.SSHKey{}
 	for _, name := range []string{"login", "gateway", "keeper", "management", "storage", "platform"} {
-		key, err := secrets.SSH(s.Secrets, s.Name, name)
-		if err != nil {
-			return nil, err
+		if keys[name], err = secrets.SSH(s.Secrets, s.Name, name); err != nil {
+			return nil, nil, err
 		}
-		keys[name] = key
 	}
 	gateway := machines.Gateway{
 		Site: s.Site, DNS: s.Host.DNS(), Program: s.Program,
@@ -50,7 +70,7 @@ func (s Site) Steps() ([]steps.Step, error) {
 	}
 	keeper, err := s.keeper()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	gateway.Token, gateway.CA = keeper.Accounts.Watchdog.Token, keeper.TLS.CA
 
@@ -62,13 +82,23 @@ func (s Site) Steps() ([]steps.Step, error) {
 	if s.Runs("alerts") {
 		all = append(all, s.Host.Download(host.Ntfy))
 	}
-	if s.Services.Gateway.IsValid() {
-		all = append(all, s.machine(s.Gateway(), keys["login"], keys["gateway"], gateway.Services())...)
+	add := func(m site.Machine, itsOwn secrets.SSHKey, services []service.Service) {
+		if !m.Address.IsValid() {
+			return
+		}
+		machine := remote.Machine{
+			Name: m.Name, Address: netip.AddrPortFrom(m.Address.Addr, 22), User: "nautikon",
+			Login: keys["login"], HostKey: itsOwn.PublicKey(), Dial: s.Dial,
+		}
+		on = append(on, machine)
+		all = append(all, s.Host.Machine(m, host.Ubuntu, host.Keys{Login: keys["login"], Machine: itsOwn}), started(m, machine.Run))
+		for _, service := range services {
+			all = append(all, step(service, machine))
+		}
 	}
-	if s.Services.Keeper.IsValid() {
-		all = append(all, s.machine(s.Keeper(), keys["login"], keys["keeper"], keeper.Services())...)
-	}
-	return all, nil
+	add(s.Gateway(), keys["gateway"], gateway.Services())
+	add(s.Keeper(), keys["keeper"], keeper.Services())
+	return all, on, nil
 }
 
 // keeper returns what the keeper does and knows. Without one, it knows at most how to tell
@@ -89,19 +119,6 @@ func (s Site) keeper() (k machines.Keeper, err error) {
 	return k, err
 }
 
-// machine returns the steps that make one of the machines for the site's services.
-func (s Site) machine(m site.Machine, login, itsOwn secrets.SSHKey, services []service.Service) []steps.Step {
-	on := remote.Machine{
-		Name: m.Name, Address: netip.AddrPortFrom(m.Address.Addr, 22), User: "nautikon",
-		Login: login, HostKey: itsOwn.PublicKey(), Dial: s.Dial,
-	}
-	all := []steps.Step{s.Host.Machine(m, host.Ubuntu, host.Keys{Login: login, Machine: itsOwn}), started(on.Name, m.DataDiskGiB > 0, on.Run)}
-	for _, service := range services {
-		all = append(all, step(service, on))
-	}
-	return all
-}
-
 // step is the step that sets a service up.
 func step(s service.Service, on remote.Machine) steps.Step {
 	return steps.Step{
@@ -111,12 +128,37 @@ func step(s service.Service, on remote.Machine) steps.Step {
 	}
 }
 
+// way is the step that makes sure that the machines get to the power control, and that it
+// refuses the one that asks, which isn't of the management cluster.
+func (s Site) way(from string, run func(context.Context, string, io.Reader) (string, error)) steps.Step {
+	control := netip.AddrPortFrom(s.Site.Host.Address.Addr, power.Port)
+	return steps.Step{
+		Name: "the way to the power control",
+		Missing: func(ctx context.Context) (string, error) {
+			code, err := run(ctx, "curl --silent --insecure --max-time 5 --output /dev/null --write-out '%{http_code}' https://"+control.String()+"/redfish/v1/ || true", nil)
+			switch {
+			case err != nil:
+				return "", err
+			case code == "000":
+				return "", fmt.Errorf(`%[1]s doesn't get through to %[2]s on this host. A firewall here has to let the machines in. With ufw:
+  sudo ufw allow from %[3]s to %[4]s port %[5]d proto tcp
+With firewalld:
+  sudo firewall-cmd --permanent --zone=libvirt --add-port=%[5]d/tcp && sudo firewall-cmd --reload`,
+					from, control, s.Network.Machines, control.Addr(), control.Port())
+			case code != "403":
+				return "", fmt.Errorf("the one at %s answers %s with %s, and not with 403", control, from, code)
+			}
+			return "", nil
+		},
+	}
+}
+
 // started is the step that waits until a machine has set itself up. It does so at its
 // first start, with the files that nautikon gave it, and gets its data disk at each one.
 // What it has made is then on its disk, so that it gets over a power cut.
-func started(name string, data bool, run func(context.Context, string, io.Reader) (string, error)) steps.Step {
+func started(m site.Machine, run func(context.Context, string, io.Reader) (string, error)) steps.Step {
 	return steps.Step{
-		Name: "the start of " + name,
+		Name: "the start of " + m.Name,
 		Missing: func(ctx context.Context) (string, error) {
 			out, err := run(ctx, "mountpoint --quiet /srv && echo yes || echo no\ncloud-init status --format json || true\nsync", nil)
 			if _, ok := errors.AsType[*remote.OtherMachineError](err); ok || ctx.Err() != nil {
@@ -131,16 +173,16 @@ func started(name string, data bool, run func(context.Context, string, io.Reader
 				Errors []string `json:"errors"`
 			}
 			if err := json.Unmarshal([]byte(text), &cloudInit); err != nil {
-				return "", fmt.Errorf("cloud-init on %s says %q, and not how far it is", name, text)
+				return "", fmt.Errorf("cloud-init on %s says %q, and not how far it is", m.Name, text)
 			}
 			switch cloudInit.Status {
 			case "done", "disabled":
 			case "error":
-				return "", fmt.Errorf("%s could not set itself up: %s", name, strings.Join(cloudInit.Errors, ", "))
+				return "", fmt.Errorf("%s could not set itself up: %s", m.Name, strings.Join(cloudInit.Errors, ", "))
 			default:
 				return "it is still setting itself up", nil
 			}
-			if data && disk != "yes" {
+			if m.DataDiskGiB > 0 && disk != "yes" {
 				return "its data disk is not at /srv", nil
 			}
 			return "", nil
