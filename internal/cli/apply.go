@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -43,11 +42,7 @@ func (a App) applyCommand() *cobra.Command {
 				return err
 			}
 			defer func() { err = errors.Join(err, unlock()) }()
-			program, err := os.ReadFile(a.Program)
-			if err != nil {
-				return err
-			}
-			all, err := (apply.Site{Site: s, Host: h, Secrets: from, Program: program, Dial: a.Host.Dial}).Steps()
+			all, err := (apply.Site{Site: s, Host: h, Secrets: from, Program: a.Program, Dial: a.Host.Dial}).Steps()
 			if err != nil {
 				return err
 			}

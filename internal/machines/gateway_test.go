@@ -1,4 +1,4 @@
-package gateway_test
+package machines_test
 
 import (
 	"fmt"
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jwillson/nautikon/internal/gateway"
+	"github.com/jwillson/nautikon/internal/machines"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	"github.com/jwillson/nautikon/internal/site"
 )
@@ -35,15 +35,6 @@ func example(t *testing.T, changes ...string) *site.Site {
 		t.Fatal(err)
 	}
 	return s
-}
-
-func program(t *testing.T) []byte {
-	t.Helper()
-	data, err := os.ReadFile(remotetest.Program(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
 }
 
 // world is a gateway with its networks.
@@ -72,7 +63,7 @@ func (w world) fails(network, script, want string) {
 
 // setUp makes what is missing of a gateway, or only of some of its services, and says
 // what that was.
-func (w world) setUp(g gateway.Gateway, only ...string) (made []string) {
+func (w world) setUp(g machines.Gateway, only ...string) (made []string) {
 	w.Helper()
 	for _, s := range g.Services() {
 		if len(only) > 0 && !slices.Contains(only, s.Name) {
@@ -135,7 +126,7 @@ serve outside; serve behind; serve host`)
 }
 
 // start starts a machine, and returns what it has to do as the gateway of the example.
-func start(t *testing.T) (world, gateway.Gateway) {
+func start(t *testing.T) (world, machines.Gateway) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("it starts a container")
@@ -149,7 +140,7 @@ func start(t *testing.T) (world, gateway.Gateway) {
 mkdir /keys
 for k in writer reader stranger; do ssh-keygen -q -t ed25519 -N '' -C $k -f /keys/$k; cat /keys/$k.pub; done`), "\n")
 	s.Admin.SSHKeys = keys[:1]
-	g := gateway.Gateway{Site: s, DNS: []netip.Addr{netip.MustParseAddr("203.0.113.1")}, Readers: keys[1:2], Program: program(t)}
+	g := machines.Gateway{Site: s, DNS: []netip.Addr{netip.MustParseAddr("203.0.113.1")}, Readers: keys[1:2], Program: remotetest.Program(t)}
 
 	// The DNS of the rest of the world.
 	w.in(remotetest.Outside, `systemd-run --quiet nsenter --net=/run/netns/outside /opt/outside/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/dev/null \
@@ -404,7 +395,7 @@ func TestASiteWithARouterAndDNS(t *testing.T) {
 	t.Parallel()
 	w := world{t, remotetest.Start(t)}
 	s := example(t, "  # What the site has already", "  existing: {router: 192.0.2.3, dns: 192.0.2.4, time: 192.0.2.5, git: 'ssh://git@git.example.org/a'}\n  # What the site has already")
-	g := gateway.Gateway{Site: s, DNS: []netip.Addr{netip.MustParseAddr("203.0.113.1")}, Program: program(t)}
+	g := machines.Gateway{Site: s, DNS: []netip.Addr{netip.MustParseAddr("203.0.113.1")}, Program: remotetest.Program(t)}
 	w.want("made", w.setUp(g), "access", "firewall", "dhcp and dns", "time", "images")
 
 	got := w.in(remotetest.Behind, "dhcpcd --ipv4only --test --timeout 10 card || true") // it can crash when it ends
@@ -427,7 +418,7 @@ func TestAllowed(t *testing.T) {
 	s := example(t, "gateway: 203.0.113.37}", "gateway: 203.0.113.37, allow: [203.0.113.0/28]}",
 		"  # What the site has already", "  existing: {router: 192.0.2.2, dns: 203.0.113.53, time: 203.0.113.53, git: 'ssh://git@198.51.100.5:2222/a', images: 'http://images.example.org'}\n  # What the site has already")
 	// Nobody knows the address of a name, and what is among the machines needs no way out.
-	if got, want := strings.Join(gateway.Gateway{Site: s}.Allowed(), " "), "198.51.100.5 203.0.113.0/28 203.0.113.53"; got != want {
+	if got, want := strings.Join(machines.Gateway{Site: s}.Allowed(), " "), "198.51.100.5 203.0.113.0/28 203.0.113.53"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }

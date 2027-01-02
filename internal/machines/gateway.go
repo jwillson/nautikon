@@ -1,69 +1,49 @@
-// Package gateway describes what the gateway of a site does. Its two network cards are
-// called machines and uplink.
-package gateway
+package machines
 
 import (
-	"bytes"
-	"cmp"
-	"embed"
 	"maps"
 	"net"
 	"net/netip"
 	"net/url"
-	"path"
 	"slices"
-	"strings"
-	"text/template"
 
 	"github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/service"
 	"github.com/jwillson/nautikon/internal/site"
 )
 
-//go:embed files
-var files embed.FS
-
-var templates = template.Must(template.New("").Funcs(template.FuncMap{"join": strings.Join}).ParseFS(files, "files/*"))
-
-// Gateway is a gateway with everything that it needs to know.
+// Gateway is a gateway with everything that it needs to know. Its two network cards are
+// called machines and uplink.
 type Gateway struct {
 	*site.Site
 	DNS     []netip.Addr // the servers that it asks
 	Writers []string     // public ssh keys that may change the git repository, beside the admin's
 	Readers []string     // those that may only read it
-	Program []byte       // nautikon itself, which serves the images
+	Program string       // the path of nautikon itself, which serves the images
 }
 
 // Services returns what the gateway does, in the order in which it learns it. The
 // firewall comes before everything that it protects.
 func (g Gateway) Services() []service.Service {
-	all := []service.Service{g.access(), g.firewall()}
+	file := with(g, "both", "gateway")
+	all := []service.Service{access(g.Site, file), firewall(file, g.Runs("router"))}
 	if g.Runs("dhcp") || g.Runs("dns") {
 		all = append(all, service.Service{
 			Name:     "dhcp and dns",
 			Packages: []string{"dnsmasq-base"},
-			Files:    []service.File{g.file("/etc/nautikon/dnsmasq.conf"), g.file("/etc/systemd/system/nautikon-dnsmasq.service")},
+			Files:    []service.File{file("/etc/nautikon/dnsmasq.conf"), file("/etc/systemd/system/nautikon-dnsmasq.service")},
 			Start:    "dnsmasq --test --conf-file=/etc/nautikon/dnsmasq.conf\n" + restart("nautikon-dnsmasq"),
 			Check:    active("nautikon-dnsmasq"),
 		})
 	}
-	all = append(all, service.Service{
-		Name:     "time",
-		Packages: []string{"chrony"},
-		Files:    []service.File{g.file("/etc/chrony/conf.d/nautikon.conf", "chrony.conf")},
-		Start:    restart("chrony"),
-		Check:    active("chrony"),
-	})
+	all = append(all, clock(file))
 	if g.Runs("git") {
-		all = append(all, g.git())
+		all = append(all, g.git(file))
 	}
 	if g.Runs("images") {
 		all = append(all, service.Service{
-			Name: "images",
-			Files: []service.File{
-				{Path: "/usr/local/bin/nautikon", Mode: 0o755, Data: g.Program},
-				g.file("/etc/systemd/system/nautikon-images.service"),
-			},
+			Name:  "images",
+			Files: []service.File{{Path: "/usr/local/bin/nautikon", Mode: 0o755, From: g.Program}, file("/etc/systemd/system/nautikon-images.service")},
 			Start: "mkdir -p /srv/images\n" + restart("nautikon-images"),
 			Check: active("nautikon-images") + "\ncurl --silent --show-error --fail --max-time 5 --output /dev/null " + run.Quote(g.URL("images")+"/"),
 		})
@@ -71,46 +51,8 @@ func (g Gateway) Services() []service.Service {
 	return all
 }
 
-// access lets the admin in.
-func (g Gateway) access() service.Service {
-	user := g.Admin.User
-	return service.Service{
-		Name: "access",
-		Files: []service.File{
-			g.file("/etc/ssh/sshd_config.d/10-nautikon.conf", "sshd.conf"),
-			{Path: "/etc/nautikon/keys/" + user, Data: lines(g.Admin.SSHKeys)},
-			{Path: "/etc/sudoers.d/90-nautikon", Mode: 0o440, Data: []byte(user + " ALL=(ALL) NOPASSWD:ALL\n")},
-		},
-		// Ubuntu's image has a group admin already, but no such user.
-		Start: "id " + user + " >/dev/null 2>&1 || useradd --create-home --shell /bin/bash $(getent group " + user + " >/dev/null && echo --gid " + user + ") " + user +
-			"\nsshd -t\nsystemctl reload ssh",
-		Check: "id " + user + " >/dev/null",
-	}
-}
-
-func (g Gateway) firewall() service.Service {
-	forward := "0"
-	if g.Runs("router") {
-		forward = "1"
-	}
-	return service.Service{
-		Name:     "firewall",
-		Packages: []string{"nftables"},
-		Files: []service.File{
-			g.file("/etc/nautikon/firewall.nft"),
-			g.file("/etc/systemd/system/nftables.service.d/nautikon.conf", "nftables.conf"),
-			{Path: "/etc/sysctl.d/90-nautikon.conf", Data: []byte("net.ipv4.ip_forward = " + forward + "\n")},
-		},
-		// Loading the rules again changes them at one go. Nothing is open in between.
-		Start: "nft --check --file /etc/nautikon/firewall.nft\nsysctl --quiet --load /etc/sysctl.d/90-nautikon.conf\n" +
-			"systemctl daemon-reload\nsystemctl enable --quiet nftables\nsystemctl reload-or-restart nftables",
-		Check: "nft list table inet nautikon >/dev/null\n" +
-			`[ "$(sysctl -n net.ipv4.ip_forward)" = ` + forward + ` ] || { echo "net.ipv4.ip_forward is not ` + forward + `" >&2; exit 1; }`,
-	}
-}
-
 // git keeps the site's repository. Nobody can remove anything from its history.
-func (g Gateway) git() service.Service {
+func (g Gateway) git(file maker) service.Service {
 	const repository = "/srv/git/gitops.git"
 	var keys []string
 	for _, key := range slices.Concat(g.Admin.SSHKeys, g.Writers) {
@@ -122,7 +64,7 @@ func (g Gateway) git() service.Service {
 	return service.Service{
 		Name:     "git",
 		Packages: []string{"git"},
-		Files:    []service.File{{Path: "/etc/nautikon/keys/git", Data: lines(keys)}, g.file("/etc/tmpfiles.d/nautikon-git.conf")},
+		Files:    []service.File{{Path: "/etc/nautikon/keys/git", Data: lines(keys)}, file("/etc/tmpfiles.d/nautikon-git.conf")},
 		// The number of the user stays the same, because its files outlive the machine.
 		//
 		// The power can go at any time. The repository gets its name when all of it is on the
@@ -213,25 +155,4 @@ func (g Gateway) Wildcard() *Name {
 // Netmask is the size of the machines' network, as DHCP writes it.
 func (g Gateway) Netmask() string {
 	return net.IP(net.CIDRMask(g.Network.Machines.Bits(), 32)).String()
-}
-
-// file returns a file from its template, which has the same name or another one.
-func (g Gateway) file(to string, name ...string) service.File {
-	var text bytes.Buffer
-	if err := templates.ExecuteTemplate(&text, cmp.Or(strings.Join(name, ""), path.Base(to)), g); err != nil {
-		panic(err) // a mistake in a template, which the tests would have found
-	}
-	return service.File{Path: to, Data: text.Bytes()}
-}
-
-func lines(all []string) []byte { return []byte(strings.Join(all, "\n") + "\n") }
-
-// restart is a script that starts a service again, now and whenever the machine starts.
-func restart(unit string) string {
-	return "systemctl daemon-reload\nsystemctl enable --quiet " + unit + "\nsystemctl restart " + unit
-}
-
-// active is a script that fails if a service isn't running, with its last words.
-func active(unit string) string {
-	return "systemctl is-active --quiet " + unit + " || { journalctl --unit " + unit + " --lines 5 --no-pager --output cat >&2; echo '" + unit + " is not running' >&2; exit 1; }"
 }

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jwillson/nautikon/internal/gateway"
 	"github.com/jwillson/nautikon/internal/host"
+	"github.com/jwillson/nautikon/internal/machines"
 	"github.com/jwillson/nautikon/internal/remote"
 	"github.com/jwillson/nautikon/internal/secrets"
 	"github.com/jwillson/nautikon/internal/service"
@@ -25,7 +25,7 @@ type Site struct {
 	*site.Site
 	Host    *host.Host
 	Secrets string      // the folder that nautikon secrets made
-	Program []byte      // nautikon itself, for the gateway
+	Program string      // the path of nautikon itself, for the gateway
 	Dial    remote.Dial // nil means over the network
 }
 
@@ -58,7 +58,7 @@ func (s Site) gateway() ([]steps.Step, error) {
 		s.Host.Machine(m, host.Ubuntu, host.Keys{Login: keys["login"], Machine: keys["gateway"]}),
 		started(on.Name, true, on.Run),
 	}
-	for _, service := range (gateway.Gateway{
+	for _, service := range (machines.Gateway{
 		Site: s.Site, DNS: s.Host.DNS(), Program: s.Program,
 		Writers: []string{keys["login"].Public},
 		Readers: []string{keys["management"].Public, keys["storage"].Public, keys["platform"].Public},
