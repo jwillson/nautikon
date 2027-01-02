@@ -122,10 +122,12 @@ func (g Gateway) git() service.Service {
 	return service.Service{
 		Name:     "git",
 		Packages: []string{"git"},
-		Files:    []service.File{{Path: "/etc/nautikon/keys/git", Data: lines(keys)}},
+		Files:    []service.File{{Path: "/etc/nautikon/keys/git", Data: lines(keys)}, g.file("/etc/tmpfiles.d/nautikon-git.conf")},
 		// The number of the user stays the same, because its files outlive the machine.
-		// The repository gets its name when all of it is on the disk, because nautikon never
-		// makes another one in its place. A push is there as soon as git says so.
+		//
+		// The power can go at any time. The repository gets its name when all of it is on the
+		// disk, because nautikon never makes another one in its place. What a push brings is
+		// there before the branch is, and both are there before whoever pushes is told.
 		Start: `id git >/dev/null 2>&1 || useradd --uid 2222 --home-dir /srv/git --shell /usr/bin/git-shell git
 if ! [ -e ` + repository + ` ]; then
 	mkdir -p /srv/git
@@ -135,6 +137,8 @@ if ! [ -e ` + repository + ` ]; then
 	git config --file /srv/git/new/config receive.denyNonFastForwards true
 	git config --file /srv/git/new/config receive.denyDeletes true
 	git config --file /srv/git/new/config receive.fsckObjects true
+	printf '#!/bin/sh\nexec sync --file-system .\n' >/srv/git/new/hooks/post-receive
+	chmod +x /srv/git/new/hooks/post-receive
 	chown -R git:git /srv/git/new
 	sync
 	mv /srv/git/new ` + repository + `

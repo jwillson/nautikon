@@ -13,7 +13,7 @@ import (
 
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	all := []string{"git", "-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false"}
+	all := []string{"git", "-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"}
 	if err := run.Run(t.Context(), run.Cmd{Args: append(all, args...)}); err != nil {
 		t.Fatal(err)
 	}

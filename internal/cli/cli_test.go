@@ -204,7 +204,7 @@ func TestUpdate(t *testing.T) {
 	if _, stderr, code := run(t, "render", "--site", path, "--release", filepath.Join(dir, "old"), "--to", repository); code != 0 {
 		t.Fatal(stderr)
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "test"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "commit", "-qm", "test"}} {
 		if err := program.Run(t.Context(), program.Cmd{Args: append([]string{"git", "-C", repository}, args...)}); err != nil {
 			t.Fatal(err)
 		}

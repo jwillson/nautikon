@@ -298,6 +298,12 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 		w.fails(remotetest.Behind, as("writer", `cd /tmp/w
 bad=$(printf 'tree %s\nauthor x <x> 0 +0000\ncommitter x\n\nbad\n' "$(git rev-parse 'origin/main^{tree}')" | git hash-object -t commit -w --stdin --literally)
 git push origin "$bad:refs/heads/bad"`), "fsck error")
+		// What a push leaves when the power goes. git would refuse every other push because of it.
+		if got := w.in(remotetest.Gateway, `cd /srv/git/gitops.git; mkdir refs/heads/a; touch HEAD.lock objects/maintenance.lock refs/heads/main.lock refs/heads/a/b.lock
+systemd-tmpfiles --boot --remove --prefix=/srv/git # as at each start
+find . -name '*.lock'`); got != "" {
+			t.Errorf("there is still %q", got)
+		}
 		// It is for git, and for nothing else.
 		for _, key := range []string{"writer", "reader"} {
 			w.fails(remotetest.Behind, as(key, "$GIT_SSH_COMMAND git@192.0.2.1 id"), "")
