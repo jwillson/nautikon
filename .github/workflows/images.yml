@@ -1,0 +1,41 @@
+name: images
+
+# Builds and tests the images that this project makes. On main it publishes them too.
+on:
+  push:
+    branches: [main]
+    paths: [images/**, .github/workflows/images.yml]
+  pull_request:
+    paths: [images/**, .github/workflows/images.yml]
+
+permissions: {}
+
+jobs:
+  open-ondemand:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write  # to publish
+      id-token: write  # to sign as this workflow
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}/open-ondemand
+    steps:
+      - uses: actions/checkout@v7
+      - name: build
+        run: podman build -t "$IMAGE" images/open-ondemand
+      - name: test
+        run: images/open-ondemand/test.sh "$IMAGE"
+      - uses: sigstore/cosign-installer@v4.1.4
+        if: github.event_name == 'push'
+      - name: publish and sign
+        if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          version=$(podman inspect --format '{{index .Labels "org.opencontainers.image.version"}}' "$IMAGE")
+          tag=$version-${{ github.run_number }}
+          podman login ghcr.io --username "${{ github.actor }}" --password-stdin <<<"$TOKEN"
+          cosign login ghcr.io --username "${{ github.actor }}" --password-stdin <<<"$TOKEN"
+          podman push --digestfile digest "$IMAGE" "$IMAGE:$tag"
+          cosign sign --yes "$IMAGE@$(cat digest)"
+          echo "\`$IMAGE:$tag@$(cat digest)\`" >>"$GITHUB_STEP_SUMMARY"
