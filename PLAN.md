@@ -136,4 +136,33 @@ Each stops for the maintainer to look.
 | 5 | Teardown, backup, the rest of the secrets, release (N9, N10, N11, N14) | Everything is destroyed, then rebuilt from a downloaded release and a backup. |
 | 6 | The stranger's test | A host that has never run the lab, with only the release and its documentation |
 
+## Milestone 3: how it works
+
+Started on 2027-01-01. These are Claude's choices, to look at with the result.
+
+1. **nautikon runs on the Linux host itself,** as koptes does. The host is on every network of the clusters, so nautikon
+   reaches each machine directly. It runs as an ordinary user who may use libvirt, and never asks for root.
+2. **`nautikon apply` is a list of steps.** Each one looks whether its part is there and right, builds it if not, and looks
+   again. So a second run goes on where the first one stopped, and nothing has to remember how far it got.
+3. **It touches only its own.** A machine is nautikon's if its disks are in `host.images`. Another machine or network with the
+   same name stops it before the first change.
+4. **The gateway and the keeper are Ubuntu's release image,** pinned by its checksum. Their settings are files that nautikon
+   writes over ssh. Only what changed is restarted. What they must not lose lies on a disk of its own.
+5. **No machine is trusted at first sight.** nautikon makes its ssh key and the machines' host keys before they exist, in the
+   folder of secrets.
+6. **Power control is built in.** Cluster API wants to switch each machine on and off as it does with a real server. The
+   lab uses a container with full rights over the host for that. nautikon gets a small service of its own instead, which
+   knows only the site's machines.
+
+| Part | What | Proven by |
+|---|---|---|
+| 3a | `nautikon doctor`: what the host lacks, with the command that helps | Each planted lack is found |
+| 3b | The gateway: router, DHCP, DNS, time, git, images | A machine behind it uses each one. What it must not reach, it doesn't |
+| 3c | The keeper: unsealing and alerts, and the watchdog on the gateway | A sealed store opens by itself. An alert arrives, and so does one about silence |
+| 3d | Power control | The client that Tinkerbell uses switches a machine, and can't see another one |
+| 3e | The temporary cluster, made by koptes, with the release's management part | Everything that Flux delivers is ready |
+| 3f | The management cluster. It takes over itself, and the temporary one goes | No machine restarts while it changes hands |
+
+After each part, the run is killed at a random point and started again.
+
 Layout, lint rules, CI and releases are the same as in the other four tools.
