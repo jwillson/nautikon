@@ -85,7 +85,8 @@ yes to every erased disk.
    targets and not pass marks: "let's keep this a bit flexible".
 8. **koptes learns fixed addresses**, so that it can make the temporary cluster on the site's own network.
 9. **The log store is OpenSearch.** See below.
-10. **Inside the clusters the product is called `nautikon`**, not `vibe-cluster`. vibe-cluster changes its release branch.
+10. **Inside the clusters the product is called `nautikon`**, not `vibe-cluster`. Its release branch does so since
+    2027-01-02.
 11. **The project publishes its own image of Open OnDemand**, the web portal for Slurm, because there is no official one.
     Until then, every site would have had to build it.
 12. **In a cluster without workers, the control planes take ordinary workloads.** koptes sets that up.
@@ -164,5 +165,14 @@ Started on 2027-01-01. These are Claude's choices, to look at with the result.
 | 3f | The management cluster. It takes over itself, and the temporary one goes | No machine restarts while it changes hands |
 
 After each part, the run is killed at a random point and started again.
+
+What the release asks of nautikon in parts that are still to come:
+
+- **The machines of the clusters** need labels and a taint, all under `nautikon/`: `storage-network=true` for a worker on the
+  storage network; `san-role` (`lun`, `mds` or `object`), `san-tier` and the taint `san-storage=true:NoSchedule` for a
+  storage node; `intermittent` (a `NoSchedule` taint) for a machine that is switched off at times. Workers with data disks also get
+  `openebs.io/engine=mayastor`. Without the first one, the driver for shared files never starts.
+- **Keycloak's file with the users** carries the name of its realm. nautikon takes that name from the release's own
+  `nautikon-realm.json`. The file comes with the rest of the secrets for OpenBao, in milestone 5.
 
 Layout, lint rules, CI and releases are the same as in the other four tools.
