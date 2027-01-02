@@ -240,7 +240,7 @@ func TestTheWholeCluster(t *testing.T) {
 	r := reports{server, t}
 	c := example(t)
 	r.Apply("nautikon", c.Objects()...)
-	step := c.Complete(temporary, nil)
+	step := c.Complete(temporary)
 	look := func(want string) {
 		t.Helper()
 		if got, err := step.Missing(t.Context()); err != nil || got != want {
@@ -281,21 +281,46 @@ func TestTheWholeCluster(t *testing.T) {
 	if got := r.Do("get", "workflows", "--namespace=cluster-management", "--output=name"); strings.Count(got, "\n") != 1 || strings.Contains(got, "plane-b") {
 		t.Errorf("there are %s", got)
 	}
+}
 
-	// Later, the cluster looks after itself, and somebody can have turned its machines off. Only
-	// Tinkerbell knows when to turn one on that it installs.
-	r.workflow("management-control-plane-b", "management-1", "PENDING", nil)
-	var on []string
-	step = c.Complete(temporary, func(_ context.Context, machines []site.Machine) error {
+// Later, the cluster looks after itself, and somebody can have turned some of its machines off.
+func TestSomeMachinesAreOff(t *testing.T) {
+	t.Parallel()
+	server, own := newCluster(t)
+	r := reports{server, t}
+	c := example(t)
+	r.Apply("nautikon", c.Objects()...)
+	off := []string{"management-1", "management-2"}
+	step := c.On(own, func(_ context.Context, machines []site.Machine) (string, error) {
 		for _, m := range machines {
-			on = append(on, m.Name)
+			if slices.Contains(off, m.Name) {
+				return m.Name, nil
+			}
 		}
+		return "", nil
+	}, func(_ context.Context, machines []site.Machine) error {
+		off = slices.DeleteFunc(off, func(name string) bool {
+			return slices.ContainsFunc(machines, func(m site.Machine) bool { return m.Name == name })
+		})
 		return nil
 	})
-	look("management-1 has not asked for its system. What it says is in management-1/console.log")
-	if err := step.Make(t.Context()); err != nil || !slices.Equal(on, []string{"management-0", "management-2"}) {
-		t.Errorf("it turns on %q, %v", on, err)
+	goes := func(want string) {
+		t.Helper()
+		var out strings.Builder
+		if err := steps.Run(t.Context(), &out, []steps.Step{step}); err != nil || seconds.ReplaceAllString(out.String(), "") != want {
+			t.Errorf("got %s, %v\nwant %s", out.String(), err, want)
+		}
 	}
+	const name = "the start of the machines of the management cluster"
+	// Only Tinkerbell knows when to turn one on that it installs.
+	r.workflow("management-control-plane-b", "management-1", "PENDING", nil)
+	goes("missing  " + name + ": management-2 is off\nmade     " + name + ", \n")
+	if !slices.Equal(off, []string{"management-1"}) {
+		t.Errorf("there are off: %q", off)
+	}
+	goes("ok       " + name + "\n")
+	r.workflow("management-control-plane-b", "management-1", "SUCCESS", nil)
+	goes("missing  " + name + ": management-1 is off\nmade     " + name + ", \n")
 }
 
 var seconds = regexp.MustCompile(`in \d+s`)
@@ -323,7 +348,7 @@ func TestAnInstallation(t *testing.T) {
 	server.Stumbles = map[string]int{"management-0": 2, "management-2": 1}
 	var out strings.Builder
 	empty := func(context.Context, site.Machine) error { return nil }
-	if err := steps.Run(t.Context(), &out, []steps.Step{c.Describe(api, empty), c.Answers(api, own), c.Complete(api, nil)}); err != nil {
+	if err := steps.Run(t.Context(), &out, []steps.Step{c.Describe(api, empty), c.Answers(api, own), c.Complete(api)}); err != nil {
 		t.Fatal(err, out.String())
 	}
 	for _, line := range []string{"again    the API of the management cluster: Tinkerbell could not install management-0: ", "again    the machines of the management cluster: Tinkerbell could not install management-2: "} {

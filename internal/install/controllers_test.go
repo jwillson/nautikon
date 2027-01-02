@@ -248,7 +248,7 @@ func TestRealControllers(t *testing.T) {
 		t.Fatal(err)
 	}
 	on, own := r.sees(r.from.Kubeconfig), r.sees(filepath.Join(clustertest.Folder(t, map[string]string{"kubeconfig": string(kubeconfig)}), "kubeconfig"))
-	installation := []steps.Step{r.c.Describe(on, func(context.Context, site.Machine) error { return nil }), r.c.Answers(on, own), r.c.Complete(on, nil)}
+	installation := []steps.Step{r.c.Describe(on, func(context.Context, site.Machine) error { return nil }), r.c.Answers(on, own), r.c.Complete(on)}
 	if got, want := r.run(installation...), "again    the machines of the management cluster: Tinkerbell could not install management-2: the message\n"; !strings.Contains(got, want) {
 		t.Errorf("it doesn't say %q", want)
 	}

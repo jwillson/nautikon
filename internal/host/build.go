@@ -268,6 +268,19 @@ func (h *Host) Empty(ctx context.Context, m site.Machine) error {
 	return nil
 }
 
+// Off returns the name of the first of some machines that is off, or nothing if all are on.
+func (h *Host) Off(ctx context.Context, machines []site.Machine) (string, error) {
+	if err := h.look(ctx); err != nil {
+		return "", err
+	}
+	for _, wanted := range machines {
+		if slices.ContainsFunc(h.machines, func(m libvirt.Machine) bool { return m.Name == wanted.Name && !m.Running }) {
+			return wanted.Name, nil
+		}
+	}
+	return "", nil
+}
+
 // TurnOn starts those of some machines that are off.
 func (h *Host) TurnOn(ctx context.Context, machines []site.Machine) error {
 	if err := h.look(ctx); err != nil {

@@ -116,7 +116,7 @@ func list(objects []any) *bytes.Reader {
 
 // Answers is the step that waits for the first machine of the cluster, whose API then answers.
 func (c Cluster) Answers(on, own kube.API) steps.Step {
-	return c.follow("the API of "+c.called(), on, nil, time.Hour, func(ctx context.Context, there []any) (string, error) {
+	return c.follow("the API of "+c.called(), on, time.Hour, func(ctx context.Context, there []any) (string, error) {
 		if own.Do(ctx, nil, nil, "get", "--raw=/readyz") == nil {
 			return "", nil
 		}
@@ -144,7 +144,35 @@ func (c Cluster) Returns(own kube.API, turnOn func(context.Context, []site.Machi
 		},
 		Make:   func(ctx context.Context) error { return turnOn(ctx, c.Machines) },
 		Within: 15 * time.Minute,
-		Help:   "What its machines say is in " + filepath.Join(c.Consoles, "<name>", "console.log") + ". nautikon doesn't install them again, because there is something on their disks. " + c.StartOver,
+		Help:   c.Say() + " nautikon doesn't install them again, because there is something on their disks. " + c.StartOver,
+	}
+}
+
+// Say tells a person where to read what the machines of the cluster say.
+func (c Cluster) Say() string {
+	return "What its machines say is in " + filepath.Join(c.Consoles, "<name>", "console.log") + "."
+}
+
+// On is the step that starts the machines of a cluster that looks after itself, if some are
+// off. Its services wait for all of them. Only Tinkerbell knows when to start one that it is
+// installing. off names the first of some machines that is off, and turnOn starts them.
+func (c Cluster) On(own kube.API, off func(context.Context, []site.Machine) (string, error), turnOn func(context.Context, []site.Machine) error) steps.Step {
+	var installed []site.Machine
+	return steps.Step{
+		Name: "the start of the machines of " + c.called(),
+		Missing: func(ctx context.Context) (string, error) {
+			there, silent, err := own.Objects(ctx, c.Namespace(), "workflows.tinkerbell.org")
+			if err != nil || silent != "" {
+				return silent, err
+			}
+			installed = c.installed(there)
+			name, err := off(ctx, installed)
+			if name == "" || err != nil {
+				return "", err
+			}
+			return name + " is off", nil
+		},
+		Make: func(ctx context.Context) error { return turnOn(ctx, installed) },
 	}
 }
 
@@ -180,11 +208,10 @@ func (c Cluster) inCharge(there []any) bool {
 }
 
 // Complete is the step that waits until all machines of the cluster are there, and nothing
-// more happens to them. turnOn starts those that are off. It is nil while only the temporary
-// cluster may do that.
-func (c Cluster) Complete(on kube.API, turnOn func(context.Context, []site.Machine) error) steps.Step {
+// more happens to them.
+func (c Cluster) Complete(on kube.API) steps.Step {
 	limit := time.Duration(len(c.Machines)) * 30 * time.Minute // control planes come one after the other
-	return c.follow("the machines of "+c.called(), on, turnOn, limit, func(_ context.Context, there []any) (string, error) {
+	return c.follow("the machines of "+c.called(), on, limit, func(_ context.Context, there []any) (string, error) {
 		for _, m := range c.Machines {
 			if why := c.ready(there, m.Name); why != "" {
 				return why, nil
@@ -222,8 +249,8 @@ func provisioned(hardware any) bool {
 const followed = "machines.v1beta2.cluster.x-k8s.io,workflows.tinkerbell.org,jobs.bmc.tinkerbell.org,tasks.bmc.tinkerbell.org,hardware.tinkerbell.org"
 
 // follow is a step that waits for something that the controllers on a cluster do. If Tinkerbell
-// fails with a machine, it gets another chance. turnOn is the one of Complete.
-func (c Cluster) follow(name string, on kube.API, turnOn func(context.Context, []site.Machine) error, limit time.Duration, missing func(context.Context, []any) (string, error)) steps.Step {
+// fails with a machine, it gets another chance.
+func (c Cluster) follow(name string, on kube.API, limit time.Duration, missing func(context.Context, []any) (string, error)) steps.Step {
 	var there []any // when somebody has last looked
 	type failure struct {
 		machine   string
@@ -245,12 +272,7 @@ func (c Cluster) follow(name string, on kube.API, turnOn func(context.Context, [
 			}
 			return why, err
 		},
-		Make: func(ctx context.Context) error {
-			if turnOn == nil {
-				return nil
-			}
-			return turnOn(ctx, c.installed(there))
-		},
+		Make: func(context.Context) error { return nil }, // they do
 		// Cluster API makes a new workflow when an old one is gone.
 		Again: func(ctx context.Context) (string, error) {
 			w := failed(there)

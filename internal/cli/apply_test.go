@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,15 +161,19 @@ func TestApply(t *testing.T) {
 		}
 		return got
 	}
-	// A machine is installed once Tinkerbell says so, and then there is something on its disk.
+	// A machine is installed once Tinkerbell says so. Then it is on, and has something on its disk.
 	installed := func() (all int) {
 		for _, workflow := range temporary.List("tinkerbell.org/v1alpha1", "Workflow", "cluster-management") {
 			if kube.Text(workflow, "status", "state") != "SUCCESS" {
 				continue
 			}
 			all++
-			if err := os.Truncate(filepath.Join(w.Site.Host.Images, "machines", kube.Text(workflow, "spec", "hardwareRef"), "system.qcow2"), 1<<20); err != nil {
+			name := kube.Text(workflow, "spec", "hardwareRef")
+			if err := os.Truncate(filepath.Join(w.Site.Host.Images, "machines", name, "system.qcow2"), 1<<20); err != nil {
 				t.Error(err)
+			}
+			if !slices.Contains(strings.Fields(w.Virsh.Ask(t, "list", "--name")), name) {
+				w.Virsh.Ask(t, "start", name)
 			}
 		}
 		return all
@@ -403,7 +408,7 @@ made     the end of the temporary cluster
 	}
 
 	stdout, stderr, code = applyTo(t, w, app, folder)
-	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 43 {
+	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 44 {
 		t.Errorf("the second time: %s\n%s", stdout, stderr)
 	}
 

@@ -34,7 +34,7 @@ the copy of what the temporary cluster knows
 the hand-over to the management cluster
 the end of the temporary cluster
 `
-		itsOwn = "the API of the management cluster\nthe machines of the management cluster\n"
+		itsOwn = "the API of the management cluster\nthe start of the machines of the management cluster\nthe machines of the management cluster\n"
 		end    = "the end of the temporary cluster\n"
 	)
 	none, paused, inCharge := `{"items": []}`, management(true), management(false)
@@ -71,8 +71,8 @@ the end of the temporary cluster
 			if got != test.want {
 				t.Errorf("got\n%s\nwant\n%s", got, test.want)
 			}
-			// Each one ends with the services of the cluster, which are in the site's repository.
-			if i := slices.IndexFunc(all, func(s steps.Step) bool { return s.Name == "the API of the management cluster" }); all[i].Then == nil {
+			// Before its last machine, the cluster gets its services, which are in the site's repository.
+			if i := slices.IndexFunc(all, func(s steps.Step) bool { return s.Name == "the machines of the management cluster" }); all[i-1].Then == nil {
 				t.Error("the management cluster gets no services")
 			}
 		})
@@ -165,7 +165,7 @@ func TestTheInstallationGetsNoFurther(t *testing.T) {
 		steps []string // which bring services
 	}{
 		"while it is installed": {steps: []string{"the temporary cluster", "the API of the management cluster"}},
-		"later":                 {inUse: true, steps: []string{"the API of the management cluster"}},
+		"later":                 {inUse: true, steps: []string{"the start of the machines of the management cluster"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -194,6 +194,9 @@ func TestTheInstallationGetsNoFurther(t *testing.T) {
 				services, err := all[i].Then(t.Context())
 				if err != nil || len(services) < 4 {
 					t.Fatalf("it gets %v, %v", services, err)
+				}
+				if last := all[len(all)-1]; test.inUse && (strings.Contains(last.Help, "undefine") || !strings.Contains(last.Help, "/machines/<name>/console.log")) {
+					t.Errorf("if %s never come back, it says %q", last.Name, last.Help)
 				}
 				for _, s := range services {
 					if says := strings.Contains(s.Help, "undefine --nvram $m") && strings.Contains(s.Help, "koptes destroy"); says == test.inUse || test.inUse && s.Help != "" {
@@ -229,20 +232,27 @@ func TestTheManagementClusterIsOff(t *testing.T) {
 		}
 	}
 	all := w.steps()
-	for i := range all {
-		all[i].Then = nil // what the repository has isn't the question here
+	goes := func(want string) {
+		t.Helper()
+		var services []string
+		for i := range all {
+			if all[i].Then != nil {
+				// What the repository has isn't the question here. But its services aren't ready before
+				// they run on every machine.
+				all[i].Then = func(context.Context) ([]steps.Step, error) { services = running(); return nil, nil }
+			}
+		}
+		var out strings.Builder
+		if err := steps.Run(t.Context(), &out, all); err != nil || !strings.HasPrefix(out.String(), want) {
+			t.Errorf("got %s, %v\nwant %s", out.String(), err, want)
+		}
+		if want := []string{"management-0", "management-1"}; !slices.Equal(services, want) || !slices.Equal(running(), want) {
+			t.Errorf("there are on: %q, and when the services came %q", running(), services)
+		}
 	}
-	var out strings.Builder
-	if err := steps.Run(t.Context(), &out, all); err != nil || !strings.HasPrefix(out.String(), "missing  the API of the management cluster: no route to host\nmade ") {
-		t.Errorf("got %s, %v", out.String(), err)
-	}
-	if got := running(); !slices.Equal(got, []string{"management-0", "management-1"}) {
-		t.Errorf("there are on: %q", got)
-	}
+	goes("missing  the API of the management cluster: no route to host\nmade ")
 	w.Virsh.Ask(t, "destroy", "management-1")
-	if err := all[1].Make(t.Context()); err != nil || len(running()) != 2 {
-		t.Errorf("there are on: %q, %v", running(), err)
-	}
+	goes("ok       the API of the management cluster\nmissing  the start of the machines of the management cluster: management-1 is off\nmade ")
 	if help := all[0].Help; !strings.Contains(help, w.Site.Host.Images+"/machines/<name>/console.log") || !strings.Contains(help, "undefine --nvram $m") || strings.Contains(help, "koptes") {
 		t.Errorf("it says %s", help)
 	}

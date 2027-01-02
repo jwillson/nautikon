@@ -58,9 +58,10 @@ func (s Site) build(ctx context.Context, now copied, i image.Image, c install.Cl
 		return s.provide(ctx, now, help, cluster.Cluster{Name: "the management cluster", API: own})
 	}
 	if !installs {
-		first := c.Returns(own, s.Host.TurnOn)
-		first.Then = services
-		all := []steps.Step{first, c.Complete(own, s.Host.TurnOn)}
+		on, last := c.On(own, s.Host.Off, s.Host.TurnOn), c.Complete(own)
+		on.Then = services
+		last.Help = c.Say()
+		all := []steps.Step{c.Returns(own, s.Host.TurnOn), on, last}
 		if leftover {
 			all = append(all, s.Host.EndTemporary())
 		}
@@ -72,7 +73,7 @@ func (s Site) build(ctx context.Context, now copied, i image.Image, c install.Cl
 	}
 	first := c.Answers(on, own)
 	first.Then = services
-	all := append([]steps.Step{temporary, c.Describe(on, s.Host.Empty), first, c.Complete(on, nil)}, c.HandOver(on, own)...)
+	all := append([]steps.Step{temporary, c.Describe(on, s.Host.Empty), first, c.Complete(on)}, c.HandOver(on, own)...)
 	return append(all, s.Host.EndTemporary()), nil
 }
 
