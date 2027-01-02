@@ -48,7 +48,7 @@ func (s Site) gateway() ([]steps.Step, error) {
 		}
 		keys[name] = key
 	}
-	m := s.ServiceMachines()[0]
+	m := s.Gateway()
 	on := remote.Machine{
 		Name: m.Name, Address: netip.AddrPortFrom(m.Address.Addr, 22), User: "nautikon",
 		Login: keys["login"], HostKey: keys["gateway"].PublicKey(), Dial: s.Dial,
@@ -56,7 +56,7 @@ func (s Site) gateway() ([]steps.Step, error) {
 	all := []steps.Step{
 		s.Host.Download(host.Ubuntu),
 		s.Host.Machine(m, host.Ubuntu, host.Keys{Login: keys["login"], Machine: keys["gateway"]}),
-		started(on.Name, on.Run),
+		started(on.Name, true, on.Run),
 	}
 	for _, service := range (gateway.Gateway{
 		Site: s.Site, DNS: s.Host.DNS(), Program: s.Program,
@@ -80,7 +80,7 @@ func step(s service.Service, on remote.Machine) steps.Step {
 // started is the step that waits until a machine has set itself up. It does so at its
 // first start, with the files that nautikon gave it, and gets its data disk at each one.
 // What it has made is then on its disk, so that it gets over a power cut.
-func started(name string, run func(context.Context, string, io.Reader) (string, error)) steps.Step {
+func started(name string, data bool, run func(context.Context, string, io.Reader) (string, error)) steps.Step {
 	return steps.Step{
 		Name: "the start of " + name,
 		Missing: func(ctx context.Context) (string, error) {
@@ -106,7 +106,7 @@ func started(name string, run func(context.Context, string, io.Reader) (string, 
 			default:
 				return "it is still setting itself up", nil
 			}
-			if disk != "yes" {
+			if data && disk != "yes" {
 				return "its data disk is not at /srv", nil
 			}
 			return "", nil

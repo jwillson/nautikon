@@ -178,21 +178,23 @@ func (s *Site) InOrder() []NamedCluster {
 	}
 }
 
+// Gateway returns the machine for the gateway's services. It has no address if the site
+// needs none.
+func (s *Site) Gateway() Machine {
+	// It also keeps the images of all other machines.
+	return Machine{Name: s.Name + "-gateway", Address: s.Services.Gateway, CPUs: 2, MemoryGiB: 2, SystemDiskGiB: 20, DataDiskGiB: 40}
+}
+
+// Keeper returns the one for the keeper's. It has no data disk, because nautikon can make
+// again all that is on it.
+func (s *Site) Keeper() Machine {
+	return Machine{Name: s.Name + "-keeper", Address: s.Services.Keeper, CPUs: 2, MemoryGiB: 2, SystemDiskGiB: 20}
+}
+
 // ServiceMachines returns the machines that nautikon makes for what has to run
 // before the first cluster. A site that has all of it gets none.
 func (s *Site) ServiceMachines() []Machine {
-	var machines []Machine
-	for _, m := range []Machine{
-		// The gateway also keeps the images of all other machines.
-		{Name: s.Name + "-gateway", Address: s.Services.Gateway, DataDiskGiB: 40},
-		{Name: s.Name + "-keeper", Address: s.Services.Keeper, DataDiskGiB: 20},
-	} {
-		if m.Address.IsValid() {
-			m.CPUs, m.MemoryGiB, m.SystemDiskGiB = 2, 2, 20
-			machines = append(machines, m)
-		}
-	}
-	return machines
+	return slices.DeleteFunc([]Machine{s.Gateway(), s.Keeper()}, func(m Machine) bool { return !m.Address.IsValid() })
 }
 
 const (

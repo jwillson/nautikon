@@ -35,7 +35,7 @@ func TestInitWritesAFileThatCheckAccepts(t *testing.T) {
 	}
 	const want = `example is in order: 3 clusters with 11 machines, and 2 with services for them. Nothing was changed.
 
-The machines' own disks can grow to 600 GiB together, in /var/lib/nautikon.
+The machines' own disks can grow to 580 GiB together, in /var/lib/nautikon.
 
 Building it would ERASE these disks of the host:
   /dev/disk/by-id/ata-EXAMPLE_OBJECT     for storage-object-0

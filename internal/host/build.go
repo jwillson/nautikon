@@ -144,10 +144,10 @@ func (h *Host) Machine(m site.Machine, i Download, k Keys) steps.Step {
 // define makes the disks of a machine, and then the machine. What is on its data disk
 // stays: the machine can be a new one for an old site.
 func (h *Host) define(ctx context.Context, m site.Machine, i Download, k Keys, uuid string) error {
-	system, data := h.disk(m.Name, "system"), h.disk(m.Name, "data")
+	system := h.disk(m.Name, "system")
 	start := filepath.Join(filepath.Dir(system), "seed.iso")
 	outside, inside := h.cards(m)
-	files, err := seed.Machine{Name: m.Name, Login: k.Login.Public, HostKey: k.Machine.Private, HostPub: k.Machine.Public, Cards: inside}.Files()
+	files, err := seed.Machine{Name: m.Name, Login: k.Login.Public, HostKey: k.Machine.Private, HostPub: k.Machine.Public, Data: m.DataDiskGiB > 0, Cards: inside}.Files()
 	if err != nil {
 		return err
 	}
@@ -165,17 +165,20 @@ func (h *Host) define(ctx context.Context, m site.Machine, i Download, k Keys, u
 	if err := h.create(ctx, system, m.SystemDiskGiB, "-b", h.File(i), "-F", "qcow2"); err != nil {
 		return err
 	}
-	if _, err := os.Stat(data); errors.Is(err, fs.ErrNotExist) {
-		if err := h.create(ctx, data, m.DataDiskGiB); err != nil {
+	disks := []libvirt.Disk{{File: system, Base: h.File(i), Serial: "system"}}
+	if m.DataDiskGiB > 0 {
+		data := h.disk(m.Name, "data")
+		disks = append(disks, libvirt.Disk{File: data, Serial: "data"})
+		if _, err := os.Stat(data); errors.Is(err, fs.ErrNotExist) {
+			if err := h.create(ctx, data, m.DataDiskGiB); err != nil {
+				return err
+			}
+		} else if err != nil {
 			return err
 		}
-	} else if err != nil {
-		return err
 	}
 	return h.libvirt.Define(ctx, libvirt.Spec{
-		Name: m.Name, UUID: uuid, CPUs: int(m.CPUs), Memory: int(m.MemoryGiB),
-		Disks: []libvirt.Disk{{File: system, Base: h.File(i), Serial: "system"}, {File: data, Serial: "data"}},
-		Seed:  start, Cards: outside,
+		Name: m.Name, UUID: uuid, CPUs: int(m.CPUs), Memory: int(m.MemoryGiB), Disks: disks, Seed: start, Cards: outside,
 	})
 }
 

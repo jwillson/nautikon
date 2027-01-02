@@ -15,6 +15,7 @@ type Machine struct {
 	Login   string // the public key with which nautikon logs in, as the user nautikon
 	HostKey string // the private ssh key of the machine, so that nobody can pose as it
 	HostPub string // and the public one
+	Data    bool   // whether it has a data disk, which goes to /srv
 	Cards   []Card
 }
 
@@ -41,6 +42,14 @@ func (m Machine) Files() ([]File, error) {
 		Append  bool   `yaml:"append"`
 		Content string `yaml:"content"`
 	}
+	var files []file
+	var commands [][]string
+	if m.Data {
+		// systemd makes a file system only on a disk that is empty. So a new system disk
+		// finds the data of the old one.
+		files = []file{{"/etc/fstab", true, "/dev/disk/by-id/virtio-data /srv ext4 x-systemd.makefs,x-systemd.growfs 0 2\n"}}
+		commands = [][]string{{"systemctl", "daemon-reload"}, {"systemctl", "start", "srv.mount"}}
+	}
 	userData, err := yaml.Dump(struct {
 		Hostname    string            `yaml:"hostname"`
 		Hosts       bool              `yaml:"manage_etc_hosts"`
@@ -48,20 +57,14 @@ func (m Machine) Files() ([]File, error) {
 		Passwords   bool              `yaml:"ssh_pwauth"`
 		DisableRoot bool              `yaml:"disable_root"`
 		Keys        map[string]string `yaml:"ssh_keys"`
-		Files       []file            `yaml:"write_files"`
-		Commands    [][]string        `yaml:"runcmd"`
+		Files       []file            `yaml:"write_files,omitempty"`
+		Commands    [][]string        `yaml:"runcmd,omitempty"`
 	}{
 		Hostname: m.Name, Hosts: true,
 		Users:       []user{{"nautikon", "/bin/bash", true, "ALL=(ALL) NOPASSWD:ALL", []string{m.Login}}},
 		DisableRoot: true,
 		Keys:        map[string]string{"ed25519_private": m.HostKey, "ed25519_public": m.HostPub},
-		// systemd makes a file system only on a disk that is empty. So a new system disk
-		// finds the data of the old one.
-		Files: []file{{"/etc/fstab", true, "/dev/disk/by-id/virtio-data /srv ext4 x-systemd.makefs,x-systemd.growfs 0 2\n"}},
-		Commands: [][]string{
-			{"systemctl", "daemon-reload"},
-			{"systemctl", "start", "srv.mount"},
-		},
+		Files:       files, Commands: commands,
 	})
 	if err != nil {
 		return nil, err

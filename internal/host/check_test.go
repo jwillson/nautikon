@@ -187,7 +187,7 @@ func TestExamineNamesWhatHelps(t *testing.T) {
 			[]string{"QEMU: not found", apt, " qemu-system-x86 "},
 		},
 
-		"room":   {func(w *world) { w.Free = 599 << 30 }, []string{"600 GiB", "599 GiB are free"}},
+		"room":   {func(w *world) { w.Free = 579 << 30 }, []string{"580 GiB", "579 GiB are free"}},
 		"memory": {func(w *world) { w.File("proc/meminfo", "MemTotal:       120000000 kB\n") }, []string{"116 GiB", "114 GiB"}},
 
 		"memory for itself": {func(w *world) { w.File("proc/meminfo", "MemTotal:       124000000 kB\n") }, []string{"116 GiB", "about 4 GiB", "118 GiB"}},

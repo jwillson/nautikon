@@ -19,6 +19,7 @@ func gateway() seed.Machine {
 		Login:   "ssh-ed25519 AAAA nautikon",
 		HostKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
 		HostPub: "ssh-ed25519 BBBB example-gateway",
+		Data:    true,
 		Cards: []seed.Card{
 			{Name: "uplink", MAC: "52:54:00:00:00:01", Address: netip.MustParsePrefix("203.0.113.37/24"), Router: address("203.0.113.1"), DNS: []netip.Addr{address("198.51.100.53")}},
 			{Name: "machines", MAC: "52:54:00:00:00:02", Address: netip.MustParsePrefix("192.0.2.1/24")},

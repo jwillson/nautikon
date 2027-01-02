@@ -180,7 +180,7 @@ func ForKeeper(dir string, s *site.Site) (TLS, error) {
 	if err != nil {
 		return TLS{}, damaged(dir, keeperCA)
 	}
-	name, address := s.Name+"-keeper."+s.Zone, s.Services.Keeper
+	name, address := s.Keeper().Name+"."+s.Zone, s.Keeper().Address
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.Leaf)
 	fits := func(text []byte) bool {

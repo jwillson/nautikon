@@ -421,8 +421,12 @@ func TestServiceMachines(t *testing.T) {
 		var got []string
 		for _, m := range s.ServiceMachines() {
 			got = append(got, m.Name+" "+m.Address.String())
-			if m.CPUs == 0 || m.MemoryGiB == 0 || m.SystemDiskGiB == 0 || m.DataDiskGiB == 0 {
+			if m.CPUs == 0 || m.MemoryGiB == 0 || m.SystemDiskGiB == 0 {
 				t.Errorf("%s has no size: %+v", m.Name, m)
+			}
+			// nautikon can make everything again that is on the keeper.
+			if data := m.DataDiskGiB > 0; data != (m.Name == "example-gateway") {
+				t.Errorf("%s has a data disk: %v", m.Name, data)
 			}
 		}
 		if strings.Join(got, ", ") != want {

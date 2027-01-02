@@ -430,6 +430,34 @@ func TestTheGatewaysMachine(t *testing.T) {
 	}
 }
 
+// It has nothing that would have to outlive it, and one way to the world.
+func TestTheKeepersMachine(t *testing.T) {
+	w := newWorld(t)
+	i := w.image()
+	got, err := w.build(func(h *host.Host) []steps.Step { return []steps.Step{h.Network(), h.Machine(w.Site.Keeper(), i, keys)} })
+	w.want(got, err, "missing  the machine example-keeper: it is not there\n", "made     the machine example-keeper, in ")
+	files := list(t, filepath.Join(w.Site.Host.Images, "machines"))
+	if strings.Join(files, " ") != "example-keeper/seed.iso example-keeper/system.qcow2" {
+		t.Errorf("there is %q", files)
+	}
+	definition := w.Virsh.Ask(t, "dumpxml", "example-keeper")
+	if strings.Count(definition, "<disk ") != 2 || strings.Count(definition, "<interface ") != 1 || !strings.Contains(definition, "<source network='example'/>") {
+		t.Errorf("got %s", definition)
+	}
+	disk, err := os.ReadFile(filepath.Join(w.Site.Host.Images, "machines/example-keeper/seed.iso"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"- 192.0.2.12/24", "via: 192.0.2.1", "hostname: example-keeper"} {
+		if !bytes.Contains(disk, []byte(part)) {
+			t.Errorf("there is no %q on the disk for its first start", part)
+		}
+	}
+	if bytes.Contains(disk, []byte("/srv")) {
+		t.Error("it waits for a data disk")
+	}
+}
+
 func TestAMachineThatIsOff(t *testing.T) {
 	w := newWorld(t)
 	i := w.image()
