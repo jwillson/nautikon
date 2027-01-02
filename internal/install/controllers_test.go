@@ -257,8 +257,9 @@ func TestRealControllers(t *testing.T) {
 	}
 	for _, m := range r.c.Machines {
 		its := slices.DeleteFunc(strings.Split(r.switched.String(), "\n"), func(line string) bool { return !strings.Contains(line, m.Name) })
-		want := []string{"127.0.0.1 switches " + m.Name + ": ForceOff", "127.0.0.1 lets " + m.Name + " start from the network once", "127.0.0.1 switches " + m.Name + ": On"}
-		if len(its) < 3 || !slices.Equal(its[:3], want) {
+		// Tinkerbell can stop on the way, and begin again.
+		on := slices.Index(its, "127.0.0.1 switches "+m.Name+": On")
+		if on < 2 || its[0] != "127.0.0.1 switches "+m.Name+": ForceOff" || its[on-1] != "127.0.0.1 lets "+m.Name+" start from the network once" {
 			t.Errorf("%s is switched in another way: %q", m.Name, its)
 		}
 	}
@@ -272,7 +273,24 @@ func TestRealControllers(t *testing.T) {
 	time.Sleep(5 * time.Second)
 	stop()
 	r.to.Control()
+	stopTouching := make(chan struct{})
+	touched := make(chan int)
+	go func() {
+		n := 0
+		for ; ; n++ {
+			select {
+			case <-stopTouching:
+				touched <- n
+				return
+			case <-time.After(700 * time.Millisecond):
+				r.to.Do("annotate", "--overwrite", "crd", "clusters.cluster.x-k8s.io", fmt.Sprintf("touched=%d", n))
+			}
+		}
+	}()
+	time.Sleep(3 * time.Second)
 	r.run(handOver[1])
+	close(stopTouching)
+	t.Logf("touched %d times", <-touched)
 	before := r.knows()
 	r.run(handOver[2])
 	time.Sleep(20 * time.Second)

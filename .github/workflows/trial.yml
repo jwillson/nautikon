@@ -1,0 +1,46 @@
+# Only on this branch: tries something out.
+name: trial
+
+on:
+  push:
+    branches: [trial-installation]
+
+permissions:
+  contents: read
+
+jobs:
+  controllers:
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: ['with', 'without']
+        n: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libvirt-clients
+          test/sops.sh
+      - if: matrix.fix == 'without'
+        run: |
+          sed -i 's/return says(o, "False")/return false/' internal/install/handover.go
+          git diff --stat
+      - env:
+          NAUTIKON_TEST_CONTROLLERS: 'yes'
+        run: go test -v -timeout 10m -run TestRealControllers ./internal/install
+
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          nproc; free -m; df -h; lsblk; cat /proc/swaps
+          uname -a; cat /etc/os-release | head -3
+          for p in pigz gzip podman docker qemu-img virsh virt-install losetup growpart sfdisk gdisk kpartx systemd-nspawn kubectl helm flux yq fstrim; do printf '%s: ' $p; command -v $p || echo -; done
+          sudo modprobe nbd && echo nbd; sudo modprobe loop && echo loop
+          ls /lib/modules; ls /dev/kvm; du -sh /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache 2>/dev/null || true
+          docker images | head; sudo podman info | head -60

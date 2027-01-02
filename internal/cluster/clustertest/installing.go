@@ -189,7 +189,13 @@ func (c *installing) pausing(status string) {
 		{bootstrap, "KubeadmConfig"}, {infra, "TinkerbellCluster"}, {infra, "TinkerbellMachine"},
 	} {
 		for _, o := range c.list(kind[0], kind[1]) {
-			c.says(o, "pausing", fields{"conditions": condition("Paused", status, "")})
+			version, overlooks := c.Overlooks[kind[1]]
+			if status != "True" || !overlooks || version != "" && version != kube.Text(o, "metadata", "resourceVersion") {
+				c.says(o, "pausing", fields{"conditions": condition("Paused", status, "")})
+				continue
+			}
+			c.says(o, "pausing", fields{"conditions": condition("Paused", "False", "")})
+			c.Overlooks[kind[1]] = kube.Text(c.find(kind[0], kind[1], kube.Text(o, "metadata", "name")), "metadata", "resourceVersion")
 		}
 	}
 }
