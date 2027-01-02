@@ -3,7 +3,9 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -59,6 +61,14 @@ func summary(s *site.Site) ([]byte, error) {
 	// Each cluster's disks can fit alone and not together. Only the host knows
 	// how much room it has.
 	fmt.Fprintf(&out, "The machines' own disks can grow to %d GiB together, in %s.\n\n", size, s.Host.Images)
+	temporary := s.Temporary()
+	addresses := append(slices.Collect(maps.Values(temporary.Addresses)), temporary.API)
+	slices.SortFunc(addresses, func(a, b site.Address) int { return b.Compare(a.Addr) })
+	words := make([]string, len(addresses))
+	for i, a := range addresses {
+		words[i] = a.String()
+	}
+	fmt.Fprintf(&out, "A temporary cluster installs the first one. Until it is gone, it has the highest addresses that belong to nobody:\n  %s\n\n", strings.Join(words, ", "))
 	if len(disks[site.Erase]) == 0 {
 		fmt.Fprint(&out, "Building it would erase no disk of the host.\n")
 	} else {

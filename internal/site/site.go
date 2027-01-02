@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"slices"
@@ -23,6 +24,7 @@ type Site struct {
 	Name       string `yaml:"name"`
 	Zone       string `yaml:"zone"`
 	Kubernetes string `yaml:"kubernetes"`
+	Image      string `yaml:"image"` // the machines start from it. Empty if nautikon has ktistes build one
 	Admin      struct {
 		User    string   `yaml:"user"`
 		SSHKeys []string `yaml:"ssh_keys"`
@@ -72,6 +74,8 @@ type Site struct {
 		Platform Cluster `yaml:"platform"`
 	} `yaml:"clusters"`
 	Users []User `yaml:"users"`
+
+	spare []Address // that nobody has, for the temporary cluster
 }
 
 // User is a person with an account in Slurm and its portal.
@@ -204,6 +208,25 @@ func (s *Site) Keeper() Machine {
 // before the first cluster. A site that has all of it gets none.
 func (s *Site) ServiceMachines() []Machine {
 	return slices.DeleteFunc([]Machine{s.Gateway(), s.Keeper()}, func(m Machine) bool { return !m.Address.IsValid() })
+}
+
+// temporary is what the name of the temporary machine has beside the site's.
+const temporary = "-temporary"
+
+// Temporary returns the cluster that installs the machines of the first one, and goes away
+// when that one can take care of itself. Nobody chooses its addresses. The ranges for pods
+// and services are the first one's, because these never leave a cluster.
+func (s *Site) Temporary() NamedCluster {
+	first := s.Clusters.Management
+	own := s.spare[0]
+	disk := max(40, first.Machines[0].SystemDiskGiB) // the image fits there
+	c := Cluster{API: own, Pods: first.Pods, Services: first.Services, Addresses: map[string]Address{}, Machines: []Machine{
+		{Name: s.Name + temporary, Role: ControlPlane, Address: own, CPUs: 4, MemoryGiB: 8, SystemDiskGiB: disk},
+	}}
+	for i, name := range slices.Sorted(maps.Keys(first.Addresses)) {
+		c.Addresses[name] = s.spare[1+i]
+	}
+	return NamedCluster{"temporary", &c}
 }
 
 const (

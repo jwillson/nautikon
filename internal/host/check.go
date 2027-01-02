@@ -38,6 +38,8 @@ func Examine(ctx context.Context, s System, site *site.Site) (*Host, []Finding) 
 		{Need: "systemd, which runs the power control", Err: s.systemd()},
 		{Need: "the programs virsh, qemu-img, git and ssh", Err: s.programs("virsh", "qemu-img", "git", "ssh")},
 		{Need: "sops, which encrypts the site's secrets", Err: s.sops()},
+		{Need: "koptes, which makes the temporary cluster", Err: s.koptes()},
+		{Need: "an image for the clusters' machines, or ktistes, which builds one", Err: h.canStart(ctx)},
 	}
 	known := false // what libvirt has
 	if s.Find("virsh") {
@@ -123,6 +125,13 @@ func (s System) sops() error {
 		return nil
 	}
 	return errors.New("sops: not found. Get version 3.13 or later from https://github.com/getsops/sops/releases")
+}
+
+func (s System) koptes() error {
+	if s.Find("koptes") {
+		return nil
+	}
+	return errors.New("koptes: not found. Get it from https://github.com/jwillson/koptes/releases")
 }
 
 // explain adds what helps to an error of libvirt's.
@@ -230,8 +239,9 @@ func (h *Host) memory() error {
 
 func (h *Host) names() error {
 	var errs []error
+	wanted := append(h.wanted(), h.site.Temporary().Machines...)
 	for _, m := range h.machines {
-		if !h.owns(m) && slices.ContainsFunc(h.wanted(), func(w site.Machine) bool { return w.Name == m.Name }) {
+		if !h.owns(m) && slices.ContainsFunc(wanted, func(w site.Machine) bool { return w.Name == m.Name }) {
 			errs = append(errs, fmt.Errorf("another virtual machine is called %s, and nautikon leaves it alone. Rename it, or the one in the site file", m.Name))
 		}
 	}

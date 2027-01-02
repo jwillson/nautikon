@@ -2,8 +2,8 @@
 opinionated kubernetes platform stack, tailored for hpc/ml/ai
 
 **Early work.** nautikon can check the description of a site, make its git repository, and build what the clusters need
-before they exist: a network, two machines with services, and a way to switch the clusters' machines on and off. The clusters
-are still to come. [PLAN.md](PLAN.md) says what is next.
+before they exist: a network, two machines with services, a way to switch the clusters' machines on and off, and a temporary
+cluster that will install them. The clusters themselves are still to come. [PLAN.md](PLAN.md) says what is next.
 
 ## Try it
 
@@ -19,7 +19,8 @@ go build ./cmd/nautikon
 
 None of them changes anything on the host, and `init` never overwrites a file. `check` reports every mistake with its line,
 and reads only the file. `doctor` looks at the host: programs, memory, room, networks, and whether each disk in the file is
-there and not in use.
+there and not in use. Two of these programs, [koptes](https://github.com/jwillson/koptes) and
+[ktistes](https://github.com/jwillson/ktistes), are not public yet.
 
 ## Building a site
 
@@ -65,7 +66,7 @@ change them for one of these two, remove the machine with `virsh` and delete its
 again.
 
 The management cluster will install the clusters' machines and switch them on and off, as if they were real servers. For
-that, `apply` makes two things on the host:
+that, `apply` makes these things on the host:
 
 - **A power control.** It is one of your own services in systemd, `nautikon-<site>-power`. It needs no root, goes on when you log
   out, and starts with the host. It listens only on the host's address in the machines' network, at port 8623, knows only
@@ -74,6 +75,14 @@ that, `apply` makes two things on the host:
   management cluster wants to install it.
 - **The machines of the management cluster,** which are off and empty until the next part of nautikon is there. What such a
   machine says while it starts is in `machines/<name>/console.log` in the folder `host.images`.
+- **The image from which the clusters' machines start:** Ubuntu with Kubernetes, and nothing of the site. ktistes builds it,
+  which takes 5 to 10 minutes. To use one that it has built before or on another computer, name it in the site file as `image`.
+  The gateway hands it out. If the site has a server of its own for images, `apply` says which file to put there.
+- **A temporary cluster,** which installs the management cluster and then goes. koptes makes it from the same image, as one
+  virtual machine called `<site>-temporary`. Nobody has to choose its addresses, and `nautikon check` names them. It gets its
+  network and Flux, and Flux brings what installs machines, all from the files of the management cluster in the site's
+  repository. Nothing on it has to stay: `koptes destroy --config <host.images>/temporary/cluster.yaml` removes it, and the
+  next `apply` makes it again.
 
 If the site has its own ntfy server, write its tokens into `keys/alerts.yaml`, as `platform: {token: tk_…}` and
 `watchdog: {token: tk_…}`. The server also needs [this template](internal/machines/files/alert.yml) under the name

@@ -149,6 +149,52 @@ func TestExamineNamesWhatHelps(t *testing.T) {
 		"qemu-img on CachyOS": {func(w *world) { w.Program = "qemu-img"; w.File("etc/os-release", cachyOS) }, []string{"qemu-img: not found", pacman, " qemu-base "}},
 		"qemu-img on another": {func(w *world) { w.Program = "qemu-img"; w.File("etc/os-release", nixOS) }, []string{"qemu-img: not found", "libvirt", "QEMU", "OVMF"}},
 		"sops":                {func(w *world) { w.Program = "sops" }, []string{"sops: not found", "https://github.com/getsops/sops"}},
+		"koptes":              {func(w *world) { w.Program = "koptes" }, []string{"koptes: not found", "https://github.com/jwillson/koptes"}},
+
+		"an image, or ktistes": {
+			func(w *world) { w.Program = "ktistes" },
+			[]string{"ktistes: not found", "https://github.com/jwillson/ktistes", "name it in the site file, as image"},
+		},
+		"nothing, with an image that ktistes has built": {
+			func(w *world) {
+				w.Program = "ktistes"
+				w.built("v1.38.0", "1.38.0")
+			}, nil,
+		},
+		"an image with the site's version": {
+			func(w *world) {
+				w.Program = "ktistes"
+				w.built("v1.37.4", "1.37.4")
+			},
+			[]string{"ktistes: not found"},
+		},
+		"nothing, with an image of the site's own": {
+			func(w *world) {
+				w.Program = "ktistes"
+				w.itsOwn("1.38.0")
+			}, nil,
+		},
+		"an image of the site's own with its version": {
+			func(w *world) { w.itsOwn("1.37.4") },
+			[]string{"node-v1.2.0.qcow2 has Kubernetes v1.37.4, and the site file says v1.38.0"},
+		},
+		"an image of the site's own, whole": {
+			func(w *world) { w.remove(strings.TrimSuffix(w.itsOwn("1.38.0"), ".qcow2") + ".sha256") },
+			[]string{"node-v1.2.0.sha256: no such file or directory"},
+		},
+		"an image that fits on every disk": {
+			func(w *world) {
+				w.qemuImg("resize", "-q", w.itsOwn("1.38.0"), "40448M")
+				w.Edit("192.0.2.61, cpus: 4, memory_gib: 8, system_disk_gib: 40", "192.0.2.61, cpus: 4, memory_gib: 8, system_disk_gib: 39")
+			},
+			[]string{"the image's disk has 40 GiB, and that of platform-0 only 39. Make its system_disk_gib larger"},
+		},
+		"disks for the image that ktistes will build": {
+			func(w *world) {
+				w.Edit("192.0.2.43, cpus: 4, memory_gib: 8, system_disk_gib: 40", "192.0.2.43, cpus: 4, memory_gib: 8, system_disk_gib: 7")
+			},
+			[]string{"the image's disk has 8 GiB, and that of management-2 only 7"},
+		},
 
 		"libvirt": {func(w *world) { refuse(w, "list", noSocket+"No such file or directory") }, []string{"libvirt: not found", apt, " libvirt-daemon-system "}},
 		"libvirt on Fedora": {
@@ -332,6 +378,10 @@ func TestExamineNamesWhatHelps(t *testing.T) {
 			func(w *world) { w.Virsh = virttest.New(w.t, machine("storage-0", "/srv/other.qcow2")) },
 			[]string{"another virtual machine is called storage-0"},
 		},
+		"a free name for the temporary machine": {
+			func(w *world) { w.Virsh = virttest.New(w.t, machine("example-temporary", "/srv/other.qcow2")) },
+			[]string{"another virtual machine is called example-temporary"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -449,6 +499,7 @@ func TestWhatNautikonMadeIsNotInTheWay(t *testing.T) {
 		`<network><name>example</name><bridge name='virbr7'/><dns enable='no'/><ip address='192.0.2.2' prefix='24'/></network>`,
 		machine("example-gateway", filepath.Join(disks, "example-gateway", "system.qcow2")),
 		machine("storage-object-0", filepath.Join(disks, "storage-object-0", "system.qcow2"), "/dev/disk/by-id/ata-EXAMPLE_OBJECT"),
+		machine("example-temporary", filepath.Join(w.Site.Host.Images, "temporary", "vms", "example-temporary.qcow2")),
 	)
 	w.File("proc/net/route", hosttest.Routes+"virbr7\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n")
 	// Of the 20 GiB that the gateway's disk can have, it has taken 1 MiB already.

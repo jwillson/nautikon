@@ -3,6 +3,7 @@ package site
 import (
 	"cmp"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -28,8 +29,8 @@ var (
 // result may have 63.
 const longestName = 51
 
-// The names of the service machines are the site's with up to 8 characters more.
-const longestSite = 55
+// The names of nautikon's own machines are the site's with up to 10 characters more.
+const longestSite = 53
 
 // The file system of a tier has the label san- and its name, and XFS allows 12
 // characters.
@@ -106,7 +107,27 @@ func check(s *Site, root *yaml.Node) []mistake {
 	k.storage()
 	k.disks()
 	k.users()
+	if len(k.mistakes) == 0 { // or nobody knows yet who has which address
+		k.temporary()
+	}
 	return k.mistakes
+}
+
+// temporary finds the addresses for the temporary cluster: the highest ones that nobody has.
+func (k *checker) temporary() {
+	network, need := k.Network.Machines, 1+len(k.Clusters.Management.Addresses)
+	ip := network.Addr().As4()
+	binary.BigEndian.PutUint32(ip[:], binary.BigEndian.Uint32(ip[:])|^uint32(0)>>network.Bits())
+	// The last address can't belong to a machine, and neither can the first.
+	for a := netip.AddrFrom4(ip).Prev(); network.Addr().Less(a) && len(k.spare) < need; a = a.Prev() {
+		_, claimed := k.claimed[a]
+		if !claimed && !slices.ContainsFunc(k.onMachines, func(r reserved) bool { return r.Contains(Address{a}) }) {
+			k.spare = append(k.spare, Address{a})
+		}
+	}
+	if len(k.spare) < need {
+		k.add(place{"network", "machines"}, "only %d addresses in %s belong to nobody, and the temporary cluster that installs the first one needs %d", len(k.spare), network, need)
+	}
 }
 
 func (k *checker) general() {
@@ -126,6 +147,9 @@ func (k *checker) general() {
 		k.add(place{"kubernetes"}, "kubernetes is missing")
 	} else if !release.MatchString(k.Kubernetes) {
 		k.add(place{"kubernetes"}, "%q is not a version of Kubernetes, such as v1.38.0", k.Kubernetes)
+	}
+	if image := k.Image; image != "" && (!path.IsAbs(image) || path.Ext(image) != ".qcow2") {
+		k.add(place{"image"}, "%q is not the full path of a .qcow2 file, such as /var/lib/nautikon/node.qcow2", image)
 	}
 	if k.Admin.User == "" {
 		k.add(place{"admin", "user"}, "admin.user is missing")
@@ -466,7 +490,7 @@ func (k *checker) names() {
 		clusters[name] = true
 	}
 
-	taken := map[string]bool{}
+	taken := map[string]bool{k.Name + temporary: true}
 	for _, m := range k.ServiceMachines() {
 		taken[m.Name] = true
 	}

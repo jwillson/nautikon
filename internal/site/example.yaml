@@ -6,6 +6,8 @@
 name: example
 zone: k8s.example.org  # the site's DNS hands this zone to nautikon
 kubernetes: v1.38.0
+# optional: the image from which the clusters' machines start, a .qcow2 that ktistes has built, with its .raw.gz, .sha256
+# and .manifest beside it. Without it, nautikon has ktistes build one. For example: image: /var/lib/nautikon/node.qcow2
 
 # Who may log in to the machines.
 admin:

@@ -25,7 +25,7 @@ func TestSteps(t *testing.T) {
 		itsOwn  = "router: 192.0.2.1, dhcp: 192.0.2.3, dns: 192.0.2.4, time: 192.0.2.5, git: 'https://git.example.org/a', images: 'http://images.example.org'"
 		own     = "unseal: 'https://unseal.example.org', alerts: 'https://alerts.example.org'"
 
-		network      = "the network example\n"
+		network      = "the network example\nkubectl 1.38.0\nHelm 4.3.3\n"
 		itsMachine   = "the machine example-gateway\nthe start of example-gateway\naccess on example-gateway\nfirewall on example-gateway\n"
 		itsServices  = "dhcp and dns on example-gateway\ntime on example-gateway\ngit on example-gateway\nimages on example-gateway\nwatchdog on example-gateway\n"
 		other        = "the machine example-keeper\nthe start of example-keeper\naccess on example-keeper\nfirewall on example-keeper\ntime on example-keeper\n"
@@ -35,7 +35,7 @@ func TestSteps(t *testing.T) {
 		control      = "the power control\n"
 		way          = "the way to the power control\n"
 		repository   = "the site's git repository\n"
-		management   = "the machine management-0\nthe machine management-1\nthe machine management-2\n"
+		management   = "the machine management-0\nthe machine management-1\nthe machine management-2\nthe image of the clusters' machines\n"
 	)
 	for _, test := range []struct {
 		name     string

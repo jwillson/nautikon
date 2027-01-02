@@ -60,9 +60,7 @@ func Variables(s *site.Site) map[string]string {
 			}
 		}
 		values[cluster+"NODES"] = strings.Join(nodes, ",")
-		for name, address := range c.Addresses {
-			values[cluster+"ADDRESS_"+variable(name)] = address.String()
-		}
+		addAddresses(values, cluster, c)
 	}
 	// Scratch files can be lost at any time, so a tier that keeps them is fine.
 	const home, scratch = "SITE_STORAGE_FILES_HOME", "SITE_STORAGE_FILES_SCRATCH"
@@ -70,6 +68,20 @@ func Variables(s *site.Site) map[string]string {
 		values[scratch] = values[home]
 	}
 	return values
+}
+
+// TemporaryVariables returns the ones that have another value on the temporary cluster. It
+// gets the files of the management cluster, whose addresses have to be free for that one.
+func TemporaryVariables(s *site.Site) map[string]string {
+	values := map[string]string{}
+	addAddresses(values, "SITE_MANAGEMENT_", s.Temporary())
+	return values
+}
+
+func addAddresses(values map[string]string, cluster string, c site.NamedCluster) {
+	for name, address := range c.Addresses {
+		values[cluster+"ADDRESS_"+variable(name)] = address.String()
+	}
 }
 
 func addRange(values map[string]string, name string, r site.Range) {

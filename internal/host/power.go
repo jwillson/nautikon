@@ -82,7 +82,7 @@ func (h *Host) controller(p secrets.Power, program string) (*controller, error) 
 		Listen: netip.AddrPortFrom(s.Host.Address.Addr, power.Port).String(), Certificate: string(p.Certificate), Password: power.Hash(p.Password),
 		From: []string{s.Host.Address.String()}, Machines: map[string]string{},
 	}}
-	for _, m := range s.Clusters.Management.Machines {
+	for _, m := range append(s.Temporary().Machines, s.Clusters.Management.Machines...) {
 		c.config.From = append(c.config.From, m.Address.String())
 	}
 	for _, cluster := range s.InOrder() {

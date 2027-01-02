@@ -120,6 +120,9 @@ func TestThePowerControl(t *testing.T) {
 		}
 	}
 	works("at first")
+	if got := c.ask("192.0.2.254", "management-0"); !strings.Contains(got, `"PowerState":"Off"`) {
+		t.Errorf("the temporary cluster, which installs it, gets %s", got)
+	}
 	if got := c.ask("192.0.2.65", "management-0"); !strings.Contains(got, "403") {
 		t.Errorf("a machine of the platform gets %s", got)
 	}

@@ -37,6 +37,9 @@ func TestInitWritesAFileThatCheckAccepts(t *testing.T) {
 
 The machines' own disks can grow to 580 GiB together, in /var/lib/nautikon.
 
+A temporary cluster installs the first one. Until it is gone, it has the highest addresses that belong to nobody:
+  192.0.2.254, 192.0.2.253, 192.0.2.252, 192.0.2.251
+
 Building it would ERASE these disks of the host:
   /dev/disk/by-id/ata-EXAMPLE_OBJECT     for storage-object-0
   /dev/disk/by-id/ata-EXAMPLE_OBJECT_1   for storage-object-1

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/jwillson/nautikon/internal/cluster"
+	"github.com/jwillson/nautikon/internal/cluster/clustertest"
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/machines"
@@ -63,7 +64,7 @@ spec:
 		"site/site.yaml": "{apiVersion: v1, kind: ConfigMap, metadata: {name: site, namespace: flux-system}, data: {SITE_MANAGEMENT_PODS: 198.51.100.0/24, SITE_MANAGEMENT_ADDRESS_BOOT: 192.0.2.21}}",
 	}
 	for _, service := range []string{"crds", "installer", "monitoring"} {
-		files["platform/"+service+"/kustomization.yaml"] = kustomize + "[config.yaml]}"
+		files["platform/"+service+"/kustomization.yaml"] = clustertest.Kustomize + "[config.yaml]}"
 		files["platform/"+service+"/config.yaml"] = "{apiVersion: v1, kind: ConfigMap, metadata: {name: " + service + ", namespace: default}, data: {boot: '${SITE_MANAGEMENT_ADDRESS_BOOT}', round: " + round + "}}"
 	}
 	return files
@@ -91,7 +92,7 @@ func TestRealCluster(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	do("kind", "create", "cluster", "--name=nautikon", "--image="+node, "--kubeconfig="+kubeconfig, "--config="+filepath.Join(folder(t, map[string]string{
+	do("kind", "create", "cluster", "--name=nautikon", "--image="+node, "--kubeconfig="+kubeconfig, "--config="+filepath.Join(clustertest.Folder(t, map[string]string{
 		"kind.yaml": "{apiVersion: kind.x-k8s.io/v1alpha4, kind: Cluster, networking: {disableDefaultCNI: true, kubeProxyMode: none}}",
 	}), "kind.yaml"))
 	in := func(args ...string) string {
@@ -123,7 +124,7 @@ func TestRealCluster(t *testing.T) {
 		t.Fatalf("this computer has no address in Docker's network: %q", docker)
 	}
 	door := m.Door(t, netip.MustParseAddr(docker[i]))
-	s, err := site.Read(filepath.Join(folder(t, map[string]string{"site.yaml": string(site.Example)}), "site.yaml"))
+	s, err := site.Read(filepath.Join(clustertest.Folder(t, map[string]string{"site.yaml": string(site.Example)}), "site.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,8 +14,11 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/jwillson/nautikon/internal/cluster/clustertest"
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
+	"github.com/jwillson/nautikon/internal/image"
+	"github.com/jwillson/nautikon/internal/image/imagetest"
 	"github.com/jwillson/nautikon/internal/power"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	program "github.com/jwillson/nautikon/internal/run"
@@ -36,16 +39,26 @@ func applyTo(t *testing.T, w *hosttest.World, app App, secrets string, more ...s
 // smallRelease returns the folder of a release with the least that it takes.
 func smallRelease(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform/a"} {
-		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
-			t.Fatal(err)
+	files := clustertest.Release(t)
+	files["platform/a/a.yaml"] = "zone: ${SITE_ZONE}\n"
+	for _, name := range []string{"storage", "platform"} {
+		files["clusters/"+name+"/kustomization.yaml"] = clustertest.Kustomize + "[]}"
+	}
+	files["clusters/management/seed/root-kustomization.yaml"] = clustertest.Service("management", "clusters/management", "")
+	var all []string
+	for name, path := range map[string]string{
+		"site": "site", "cilium": "platform/cilium", "flux-system": "platform/flux", "monitoring": "platform/a",
+		"capt": "platform/a", "capi-bootstrap-kubeadm": "platform/a", "capi-control-plane-kubeadm": "platform/a", "tinkerbell": "platform/a",
+	} {
+		more := ", dependsOn: [{name: site}], postBuild: {substituteFrom: [{kind: ConfigMap, name: site}]}"
+		if name == "site" {
+			more = ""
 		}
+		files["clusters/management/"+name+".yaml"] = clustertest.Service(name, path, more)
+		all = append(all, name+".yaml")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "platform", "a", "a.yaml"), []byte("zone: ${SITE_ZONE}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	files["clusters/management/kustomization.yaml"] = clustertest.Kustomize + "[" + strings.Join(all, ", ") + "]}"
+	return clustertest.Folder(t, files)
 }
 
 func TestApplyOnAHostThatLacksSomething(t *testing.T) {
@@ -64,6 +77,8 @@ func TestApplyOnAHostThatLacksSomething(t *testing.T) {
 }
 
 func TestApplyWithoutSecrets(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
 	w := hosttest.New(t)
 	folder := filepath.Join(t.TempDir(), "none")
 	stdout, stderr, code := applyTo(t, w, App{Host: w.System(), Program: os.DevNull}, folder)
@@ -72,6 +87,9 @@ func TestApplyWithoutSecrets(t *testing.T) {
 	}
 	if nets := strings.TrimSpace(w.Virsh.Ask(t, "net-list", "--all", "--name")); nets != "" || stdout != "" {
 		t.Errorf("it went on: %s\n%s", stdout, nets)
+	}
+	if left, err := os.ReadDir(temp); err != nil || len(left) > 0 {
+		t.Errorf("it leaves %v, %v", left, err)
 	}
 }
 
@@ -110,35 +128,61 @@ func TestApply(t *testing.T) {
 	}
 	// libvirt's test driver only says that it starts the machines. These are there.
 	gateway, keeper := remotetest.Gateway(t, key("login"), key("gateway")), remotetest.Keeper(t, key("login"), key("keeper"))
+	koptes, cluster := hosttest.NewKoptes(t, w, key("login"), key("platform")), clustertest.NewLive(t)
+	wayIn, err := os.ReadFile(cluster.Kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	koptes.Kubeconfig = string(wayIn)
 	w.Systemd = gateway.OnHost
 	system := w.System()
 	system.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		real, ok := map[string]netip.AddrPort{"192.0.2.1:22": gateway.Address, "192.0.2.12:22": keeper.Address, "192.0.2.2:8623": gateway.Power}[address]
+		real, ok := map[string]netip.AddrPort{"192.0.2.1:22": gateway.Address, "192.0.2.12:22": keeper.Address, "192.0.2.2:8623": gateway.Power, "192.0.2.254:22": koptes.Machine.Address}[address]
 		if !ok {
 			return nil, errors.New("nautikon calls " + address)
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, real.String())
 	}
 	h, _ := host.Examine(t.Context(), system, w.Site)
-	image := h.File(host.Ubuntu)
-	if err := os.MkdirAll(filepath.Dir(image), 0o755); err != nil {
+	ubuntu, built := h.File(host.Ubuntu), filepath.Join(w.Site.Host.Images, "image")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(ubuntu), 0o755), os.Mkdir(built, 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	if err := program.Run(t.Context(), program.Cmd{Args: []string{"qemu-img", "create", "-q", "-f", "qcow2", image, "3G"}}); err != nil {
+	if err := program.Run(t.Context(), program.Cmd{Args: []string{"qemu-img", "create", "-q", "-f", "qcow2", ubuntu, "3G"}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []host.Download{host.OpenBao, host.Ntfy} {
+	node, err := image.Open(imagetest.New(t, built, "ktistes-ubuntu2604-k8s1.38-amd64-v1.38.0", "1.38.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []host.Download{host.OpenBao, host.Ntfy, host.Kubectl, host.Helm} {
 		if err := os.Symlink(hosttest.Program(t, d), h.File(d)); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// git calls the gateway itself, and not through nautikon.
+	read := func(path string) string {
+		t.Helper()
+		got, err := gateway.In(t.Context(), remotetest.Itself, "cat "+path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
 	starts := system.Run
 	system.Run = func(ctx context.Context, c program.Cmd) error {
-		if c.Args[0] == "git" {
+		switch name := filepath.Base(c.Args[0]); {
+		case name == "koptes":
+			return koptes.Mint()
+		case strings.HasSuffix(name, ".kubectl"), strings.HasSuffix(name, ".helm"):
+			return cluster.Run(ctx, c)
+		case name == "git":
+			// It calls the gateway itself, and not through nautikon.
 			for i, arg := range c.Args {
 				c.Args[i] = strings.Replace(arg, "ssh://git@192.0.2.1/", "ssh://git@"+gateway.Address.String()+"/", 1)
+			}
+			if c.Args[1] == "clone" { // Flux finds the same files there
+				cluster.Repository, cluster.Commit = c.Args[len(c.Args)-1], strings.TrimSpace(read("/srv/git/gitops.git/refs/heads/main"))
 			}
 		}
 		return starts(ctx, c)
@@ -152,6 +196,8 @@ func TestApply(t *testing.T) {
 	stdout = strings.ReplaceAll(regexp.MustCompile(`, in \d+m?\d*s`).ReplaceAllString(stdout, ""), w.Site.Host.Images, "FOLDER")
 	const want = `missing  the network example: it is not there
 made     the network example
+ok       kubectl 1.38.0
+ok       Helm 4.3.3
 ok       Ubuntu 26.04
 ok       OpenBao 2.7.4
 ok       ntfy 2.41.0
@@ -196,17 +242,25 @@ missing  the machine management-1: it is not there
 made     the machine management-1
 missing  the machine management-2: it is not there
 made     the machine management-2
+ok       the image of the clusters' machines
+missing  the clusters' image on example-gateway: /srv/images/ktistes-ubuntu2604-k8s1.38-amd64-v1.38.0.raw.gz is not there, or not as it has to be
+made     the clusters' image on example-gateway
+missing  the temporary cluster: it is not there
+made     the temporary cluster
+missing  the network of the temporary cluster: it is not there
+made     the network of the temporary cluster
+missing  Flux on the temporary cluster: helm-controller is not there
+made     Flux on the temporary cluster
+missing  the site's repository on the temporary cluster: it is not there
+made     the site's repository on the temporary cluster
+ok       site on the temporary cluster
+ok       capt on the temporary cluster
+ok       capi-bootstrap-kubeadm on the temporary cluster
+ok       capi-control-plane-kubeadm on the temporary cluster
+ok       tinkerbell on the temporary cluster
 `
 	if stdout != want {
 		t.Errorf("got\n%s\nwant\n%s", stdout, want)
-	}
-	read := func(path string) string {
-		t.Helper()
-		got, err := gateway.In(t.Context(), remotetest.Itself, "cat "+path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
 	}
 	// People and nautikon write to the repository, and the clusters only read it.
 	git := "restrict " + w.Site.Admin.SSHKeys[0] + "\nrestrict " + key("login").Public + "\n"
@@ -233,6 +287,23 @@ made     the machine management-2
 		t.Errorf("the watchdog knows %+v, %v", config, err)
 	}
 
+	// The clusters' machines get their image over the network.
+	if got, err := gateway.In(t.Context(), remotetest.Behind, "ip address add 192.0.2.41/24 dev card; curl --silent --fail http://192.0.2.1:8088/"+filepath.Base(node.Compressed)+" | sha256sum"); err != nil || !strings.HasPrefix(got, node.SHA256) {
+		t.Errorf("they get %s, %v, and not %s", got, err, node.SHA256)
+	}
+	// The temporary cluster has addresses of its own, and may read the repository.
+	has := func(object, namespace, output, want string) {
+		t.Helper()
+		if got := cluster.Do("get", object, "--namespace="+namespace, "--output="+output); !strings.Contains(got, want) {
+			t.Errorf("%s has\n%s\nwant\n%s", object, got, want)
+		}
+	}
+	has("configmap/cilium-config", "kube-system", "jsonpath={.data.values}", `"k8sServiceHost":"192.0.2.254","k8sServicePort":6443,`)
+	has("kustomization/tinkerbell", "flux-system", "jsonpath={.spec.postBuild.substitute}",
+		`{"SITE_MANAGEMENT_ADDRESS_BOOT":"192.0.2.253","SITE_MANAGEMENT_ADDRESS_BOOT_SOURCE":"192.0.2.252","SITE_MANAGEMENT_ADDRESS_FILES":"192.0.2.251"}`)
+	has("gitrepository/gitops", "flux-system", "jsonpath={.spec.url}", "ssh://git@192.0.2.1/srv/git/gitops.git")
+	has("secret/git-auth", "flux-system", "go-template={{range .data}}{{base64decode .}}{{end}}", key("management").Private+"192.0.2.1 "+key("gateway").Public)
+
 	// Whoever is allowed to can switch on just the machine that nautikon has made.
 	control, err := settings.Read[power.Config](filepath.Join(w.Site.Host.Images, "power", "config.yaml"))
 	if err != nil {
@@ -243,7 +314,7 @@ made     the machine management-2
 	}
 
 	stdout, stderr, code = applyTo(t, w, app, folder)
-	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 26 {
+	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 39 {
 		t.Errorf("the second time: %s\n%s", stdout, stderr)
 	}
 

@@ -134,6 +134,25 @@ func TestVariables(t *testing.T) {
 	}
 }
 
+// It installs the management cluster, which already has its own addresses by then.
+func TestTemporaryVariables(t *testing.T) {
+	s := example(t)
+	got, all := TemporaryVariables(s), Variables(s)
+	want := map[string]string{
+		"SITE_MANAGEMENT_ADDRESS_BOOT":        "192.0.2.253",
+		"SITE_MANAGEMENT_ADDRESS_BOOT_SOURCE": "192.0.2.252",
+		"SITE_MANAGEMENT_ADDRESS_FILES":       "192.0.2.251",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("got\n%v\nwant\n%v", got, want)
+	}
+	for name := range got {
+		if all[name] == "" {
+			t.Errorf("the release knows no %s", name)
+		}
+	}
+}
+
 func TestScratchFilesGoToTheirOwnTierIfThereIsOne(t *testing.T) {
 	s := example(t)
 	file := s.Clusters.Storage.Machines[2]

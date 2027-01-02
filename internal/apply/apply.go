@@ -29,6 +29,7 @@ type Site struct {
 	Secrets string      // the folder that nautikon secrets made
 	Release string      // a folder, which only a site without a repository needs
 	Program string      // the path of nautikon itself, for the machines
+	Folder  string      // in which nautikon keeps something until it is done. Only this user may read it
 	Dial    remote.Dial // nil means over the network
 }
 
@@ -42,7 +43,7 @@ func (s Site) Steps() ([]steps.Step, error) {
 	if err != nil {
 		return nil, err
 	}
-	all := slices.Concat([]steps.Step{s.Host.Network()}, services, []steps.Step{s.Host.Power(control, s.Program)})
+	all := slices.Concat([]steps.Step{s.Host.Network(), s.Host.Download(host.Kubectl), s.Host.Download(host.Helm)}, services, []steps.Step{s.Host.Power(control, s.Program)})
 	if len(on) > 0 {
 		all = append(all, s.way(on[0].Name, on[0].Run))
 	}
@@ -54,7 +55,7 @@ func (s Site) Steps() ([]steps.Step, error) {
 	for _, m := range s.Clusters.Management.Machines {
 		all = append(all, s.Host.Node(m))
 	}
-	return all, nil
+	return append(all, s.image(on)), nil
 }
 
 // services returns the steps for what has to run before the first cluster, and the machines

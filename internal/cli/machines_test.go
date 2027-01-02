@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jwillson/nautikon/internal/host"
+	"github.com/jwillson/nautikon/internal/image/imagetest"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	program "github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/secrets"
@@ -61,7 +62,9 @@ var realMachines = map[string]string{"small-gateway": "192.0.2.1", "small-keeper
 // run runs a program, and returns what it prints.
 func (h realHost) run(args ...string) (string, error) {
 	var out strings.Builder
-	err := program.Run(h.Context(), program.Cmd{Args: args, Env: []string{"NAUTIKON_TEST_PROGRAM=" + h.program}, Stdout: &out, Stderr: &out})
+	err := program.Run(h.Context(), program.Cmd{
+		Args: args, Env: []string{"NAUTIKON_TEST_PROGRAM=" + h.program, "PATH=" + h.folder + "/bin:" + os.Getenv("PATH")}, Stdout: &out, Stderr: &out,
+	})
 	if err != nil {
 		err = errors.Join(err, errors.New(out.String()))
 	}
@@ -94,6 +97,21 @@ func (h realHost) site() *site.Site {
 
 func (h realHost) apply(more ...string) []string {
 	return h.nautikon("apply", append([]string{"--secrets", h.folder + "/secrets"}, more...)...)
+}
+
+// noKoptes is what the koptes of this test says. The real one isn't public yet.
+const noKoptes = "this test has no koptes"
+
+// builds runs nautikon apply until it comes to the temporary cluster, and returns what it says
+// before.
+func (h realHost) builds(apply []string) string {
+	h.Helper()
+	out, err := h.run(apply...)
+	before, after, found := strings.Cut(out, "missing  the temporary cluster: it is not there\n")
+	if err == nil || !found || !strings.Contains(after, noKoptes) {
+		h.Fatalf("%v\n%s", err, out)
+	}
+	return before
 }
 
 func (h realHost) virsh(args ...string) {
@@ -147,7 +165,7 @@ func (h realHost) works(commits string) {
 		h.Errorf("DNS says %q", got)
 	}
 	h.in(behind, "chronyd -Q -t 20 'server 192.0.2.1 iburst'")
-	h.in(behind, "curl --silent --show-error --fail --output /dev/null http://192.0.2.1:8088/")
+	h.in(behind, "curl --silent --show-error --fail --output /dev/null http://192.0.2.1:8088/node.raw.gz")
 	h.in(behind, "curl --silent --show-error --fail --output /dev/null https://cloud-images.ubuntu.com/") // the rest of the world
 	git := "export GIT_SSH_COMMAND='ssh -i " + h.folder + "/admin -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'\n" +
 		"export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x\n" +
@@ -291,8 +309,12 @@ func TestRealMachines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text = []byte(strings.Replace(string(text), "ADMIN", strings.TrimSpace(string(key)), 1))
-	if err := os.WriteFile(h.folder+"/site.yaml", text, 0o600); err != nil {
+	text = []byte(strings.NewReplacer("ADMIN", strings.TrimSpace(string(key)), "IMAGE", imagetest.New(t, h.folder, "node", "1.38.0")).Replace(string(text)))
+	if err := errors.Join(
+		os.WriteFile(h.folder+"/site.yaml", text, 0o600),
+		os.Mkdir(h.folder+"/bin", 0o700),
+		os.WriteFile(h.folder+"/bin/koptes", []byte("#!/bin/sh\necho '"+noKoptes+"' >&2\nexit 1\n"), 0o700),
+	); err != nil {
 		t.Fatal(err)
 	}
 	t.Log(h.must(h.nautikon("doctor")...))
@@ -311,7 +333,7 @@ func TestRealMachines(t *testing.T) {
 		out, err := h.run(append([]string{"timeout", "--signal=KILL", after}, withRelease...)...)
 		t.Logf("killed after %s seconds:\n%s", after, out)
 		// The number depends on who wrote timeout. -1 means that it killed itself too.
-		if exit, ok := errors.AsType[*program.ExitError](err); err != nil && (!ok || !slices.Contains([]int{124, 137, -1}, exit.Code)) {
+		if exit, ok := errors.AsType[*program.ExitError](err); !strings.Contains(out, noKoptes) && (!ok || !slices.Contains([]int{124, 137, -1}, exit.Code)) {
 			t.Fatal(err)
 		}
 		var started []string // those whose first start is over
@@ -328,10 +350,10 @@ func TestRealMachines(t *testing.T) {
 			h.virsh("destroy", name)
 		}
 	}
-	t.Logf("the run that may finish:\n%s", h.must(withRelease...))
+	t.Logf("the run that may finish:\n%s", h.builds(withRelease))
 	nothing := func() {
 		t.Helper()
-		if out := h.must(h.apply()...); strings.Contains(out, "missing") {
+		if out := h.builds(h.apply()); strings.Contains(out, "missing") {
 			t.Errorf("something is still missing:\n%s", out)
 		}
 	}
@@ -376,7 +398,7 @@ sudo ip -n people route add 192.0.2.0/24 via 203.0.113.37`)
 		t.Error("the platform's store opens without the key")
 	}
 	h.watchdog(true, "[keeper] opens no stores")
-	if out := h.must(h.apply()...); strings.Count(out, "missing") != 1 || !strings.Contains(out, "made     unseal on small-keeper") {
+	if out := h.builds(h.apply()); strings.Count(out, "missing") != 1 || !strings.Contains(out, "made     unseal on small-keeper") {
 		t.Errorf("after the keeper's restart:\n%s", out)
 	}
 	if !h.opens() {
@@ -392,7 +414,7 @@ sudo ip -n people route add 192.0.2.0/24 via 203.0.113.37`)
 			t.Fatal(err)
 		}
 	}
-	t.Logf("new machines:\n%s", h.must(h.apply()...))
+	t.Logf("new machines:\n%s", h.builds(h.apply()))
 	h.works(first + " another another")
 	h.tells("three")
 	if !h.opens() {

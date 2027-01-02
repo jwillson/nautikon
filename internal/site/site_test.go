@@ -3,8 +3,11 @@ package site
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -77,8 +80,9 @@ func TestMistakes(t *testing.T) {
 		{"long machine name", "name: storage-object-0", "name: " + strings.Repeat("a", 52), 0, "has more than 51 characters"},
 		{"same name twice", worker, "name: storage-object-0\n", 0, "storage-object-0 is already the name of a machine"},
 		{"name of a service machine", worker, "name: example-gateway\n", 0, "example-gateway is already the name of a machine"},
+		{"name of the temporary machine", worker, "name: example-temporary\n", 0, "example-temporary is already the name of a machine"},
 		{"name of the DNS server", worker, "name: ns\n", 0, "ns.k8s.example.org is already the name of the site's DNS server"},
-		{"long site name", "name: example\n", "name: " + strings.Repeat("a", 56) + "\n", 0, "has more than 55 characters"},
+		{"long site name", "name: example\n", "name: " + strings.Repeat("a", 54) + "\n", 0, "has more than 53 characters"},
 		{"private key", "- ssh-ed25519 ", "- -----BEGIN OPENSSH PRIVATE KEY----- ", 0, "this is not a public key"},
 
 		// Networks.
@@ -111,6 +115,8 @@ func TestMistakes(t *testing.T) {
 		{"folder with a variable", "images: /var/lib/nautikon", "images: /var/$USER", 0, `host.images can't have a space, a quote, \, $ or % in it`},
 		{"folder with a percent sign", "images: /var/lib/nautikon", "images: /var/100%", 0, `host.images can't have a space, a quote, \, $ or % in it`},
 		{"folder with a backslash", "images: /var/lib/nautikon", `images: /var/a\b`, 0, `host.images can't have a space, a quote, \, $ or % in it`},
+		{"image that depends on where one is", "kubernetes: v1.38.0\n", "kubernetes: v1.38.0\nimage: node.qcow2\n", 1, `"node.qcow2" is not the full path of a .qcow2 file, such as /var/lib/nautikon/node.qcow2`},
+		{"image for real machines", "kubernetes: v1.38.0\n", "kubernetes: v1.38.0\nimage: /srv/node.raw.gz\n", 1, `"/srv/node.raw.gz" is not the full path of a .qcow2 file`},
 		{"bad interface", "rdma_interface: enp4s0", "rdma_interface: enp4s0/1", 0, `"enp4s0/1" is not the name of a network card`},
 		{"gateway without a router", "router: 203.0.113.1, ", "", 0, "network.uplink needs both router and gateway, or neither"},
 		{"uplink address elsewhere", "gateway: 203.0.113.37", "gateway: 192.0.2.37", 0, "192.0.2.37 is not in network.uplink.network, 203.0.113.0/24"},
@@ -248,29 +254,29 @@ const storageNetwork = `  storage:  # optional: a second network, only for stora
 // One change can make several things wrong.
 func TestMistakesThatComeTogether(t *testing.T) {
 	tests := []struct{ name, old, new, want string }{
-		{"no storage network", storageNetwork, "", `20: host.rdma_interface is there, and network.storage is missing
-70: storage-block-0 has a storage_address, and network.storage is missing
-77: storage-file-0 has a storage_address, and network.storage is missing
-105: platform-worker-0 has a storage_address, and network.storage is missing`},
-		{"storage role in another cluster", "role: worker\n", "role: object\n", `107: only the storage cluster has machines with the role object
-113: platform-worker-0 has a data_disk_gib, and only workers have one`},
-		{"load balancers over DHCP", "last: 192.0.2.79", "last: 192.0.2.160", `62: 192.0.2.84 is in clusters.platform.load_balancers, so something else could get it
-65: 192.0.2.89 is in clusters.platform.load_balancers, so something else could get it
-67: 192.0.2.81 is in clusters.platform.load_balancers, so something else could get it
-73: 192.0.2.85 is in clusters.platform.load_balancers, so something else could get it
-81: 192.0.2.87 is in clusters.platform.load_balancers, so something else could get it
-84: 192.0.2.90 is in clusters.platform.load_balancers, so something else could get it
-90: 192.0.2.91 is in clusters.platform.load_balancers, so something else could get it
-91: 192.0.2.92 is in clusters.platform.load_balancers, so something else could get it
-102: clusters.platform.load_balancers overlaps with the DHCP range`},
-		{"no control plane", "platform-0, role: control-plane", "platform-0, role: worker", `104: clusters.platform has no control plane
-105: platform-0 has a system disk of 40 GiB, and the images on a platform worker need 60`},
-		{"two file machines of one tier", "name: storage-0, role: control-plane", "name: storage-0, role: file, tier: home, storage_address: 198.51.100.81", `66: clusters.storage has no control plane
-81: the tier home has a file machine already, storage-0`},
-		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `81: clusters.storage.tiers has no tier scratch
-95: the tier home has no file machine`},
-		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `70: storage-block-0 has no tier
-94: the tier home has no block machine`},
+		{"no storage network", storageNetwork, "", `22: host.rdma_interface is there, and network.storage is missing
+72: storage-block-0 has a storage_address, and network.storage is missing
+79: storage-file-0 has a storage_address, and network.storage is missing
+107: platform-worker-0 has a storage_address, and network.storage is missing`},
+		{"storage role in another cluster", "role: worker\n", "role: object\n", `109: only the storage cluster has machines with the role object
+115: platform-worker-0 has a data_disk_gib, and only workers have one`},
+		{"load balancers over DHCP", "last: 192.0.2.79", "last: 192.0.2.160", `64: 192.0.2.84 is in clusters.platform.load_balancers, so something else could get it
+67: 192.0.2.89 is in clusters.platform.load_balancers, so something else could get it
+69: 192.0.2.81 is in clusters.platform.load_balancers, so something else could get it
+75: 192.0.2.85 is in clusters.platform.load_balancers, so something else could get it
+83: 192.0.2.87 is in clusters.platform.load_balancers, so something else could get it
+86: 192.0.2.90 is in clusters.platform.load_balancers, so something else could get it
+92: 192.0.2.91 is in clusters.platform.load_balancers, so something else could get it
+93: 192.0.2.92 is in clusters.platform.load_balancers, so something else could get it
+104: clusters.platform.load_balancers overlaps with the DHCP range`},
+		{"no control plane", "platform-0, role: control-plane", "platform-0, role: worker", `106: clusters.platform has no control plane
+107: platform-0 has a system disk of 40 GiB, and the images on a platform worker need 60`},
+		{"two file machines of one tier", "name: storage-0, role: control-plane", "name: storage-0, role: file, tier: home, storage_address: 198.51.100.81", `68: clusters.storage has no control plane
+83: the tier home has a file machine already, storage-0`},
+		{"halves of two tiers", "role: file, tier: home", "role: file, tier: scratch", `83: clusters.storage.tiers has no tier scratch
+97: the tier home has no file machine`},
+		{"block machine without a tier", "role: block\n        tier: home\n", "role: block\n", `72: storage-block-0 has no tier
+96: the tier home has no block machine`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -446,6 +452,96 @@ func TestServiceMachines(t *testing.T) {
 		if strings.Join(got, ", ") != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
+	}
+}
+
+// The cluster that installs the first one is there for an hour, so nobody has to choose
+// addresses for it.
+func TestTheTemporaryCluster(t *testing.T) {
+	const own = "  # What the site has already"
+	for _, test := range []struct{ name, old, new, want string }{
+		{"the highest ones", "", "", "192.0.2.254, boot 192.0.2.253, boot-source 192.0.2.252, files 192.0.2.251"},
+		{"not those of machines", "address: 192.0.2.61,", "address: 192.0.2.253,", "192.0.2.254, boot 192.0.2.252, boot-source 192.0.2.251, files 192.0.2.250"},
+		{"not those that DHCP gives", "last: 192.0.2.200", "last: 192.0.2.252", "192.0.2.254, boot 192.0.2.253, boot-source 192.0.2.149, files 192.0.2.148"},
+		{"not those of load balancers", "{first: 192.0.2.70, last: 192.0.2.79}  # what services can get\n    addresses: {gateway: 192.0.2.70, slurm-login: 192.0.2.71}", "{first: 192.0.2.252, last: 192.0.2.254}\n    addresses: {gateway: 192.0.2.252}", "192.0.2.251, boot 192.0.2.250, boot-source 192.0.2.249, files 192.0.2.248"},
+		{"not those of what the site has", own, "  existing: {time: 192.0.2.254}\n" + own, "192.0.2.253, boot 192.0.2.252, boot-source 192.0.2.251, files 192.0.2.250"},
+		{"as many as the management cluster has", "boot-source: 192.0.2.47}", "boot-source: 192.0.2.47, mirror: 192.0.2.48}", "192.0.2.254, boot 192.0.2.253, boot-source 192.0.2.252, files 192.0.2.251, mirror 192.0.2.250"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			text := string(Example)
+			if test.old != "" {
+				text, _ = change(t, text, test.old, test.new)
+			}
+			s, err := read(t, text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := s.Temporary()
+			if c.Name != "temporary" || len(c.Machines) != 1 {
+				t.Fatalf("got %+v", c)
+			}
+			m := c.Machines[0]
+			got := m.Address.String()
+			for _, name := range slices.Sorted(maps.Keys(c.Addresses)) {
+				got += ", " + name + " " + c.Addresses[name].String()
+			}
+			if got != test.want || c.API != m.Address {
+				t.Errorf("got  %s, api %s\nwant %s", got, c.API, test.want)
+			}
+			// These never leave a cluster.
+			if first := s.Clusters.Management; c.Pods != first.Pods || c.Services != first.Services {
+				t.Errorf("got %s and %s", c.Pods, c.Services)
+			}
+			if m.Name != "example-temporary" || m.Role != ControlPlane || m.CPUs < 2 || m.MemoryGiB < 2 || m.SystemDiskGiB == 0 {
+				t.Errorf("got %+v", m)
+			}
+		})
+	}
+}
+
+// Each machine has a disk for the image, and this one starts from it too.
+func TestTheTemporaryMachinesDisk(t *testing.T) {
+	for disk, want := range map[string]Count{"20": 40, "40": 40, "80": 80} {
+		text, _ := change(t, string(Example), "192.0.2.41, cpus: 4, memory_gib: 8, system_disk_gib: 40", "192.0.2.41, cpus: 4, memory_gib: 8, system_disk_gib: "+disk)
+		s, err := read(t, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Temporary().Machines[0].SystemDiskGiB; got != want {
+			t.Errorf("beside a disk of %s GiB, it has %d, want %d", disk, got, want)
+		}
+	}
+}
+
+func TestNoRoomForTheTemporaryCluster(t *testing.T) {
+	text, line := string(Example), 0
+	values := regexp.MustCompile(`#.*`).ReplaceAllString(text, "")
+	var all []string
+	for i := 3; i < 255; i++ {
+		a := fmt.Sprintf("192.0.2.%d", i)
+		// The ranges for DHCP and for load balancers.
+		if i >= 70 && i < 80 || i >= 150 && i <= 200 || regexp.MustCompile(`\b`+regexp.QuoteMeta(a)+`\b`).MatchString(values) {
+			continue
+		}
+		all = append(all, fmt.Sprintf("a%d: %s", i, a))
+	}
+	few := len(all) - 3
+	for n, want := range map[int]string{
+		len(all): fmt.Sprintf("only 0 addresses in 192.0.2.0/24 belong to nobody, and the temporary cluster that installs the first one needs %d", 4+len(all)),
+		few:      fmt.Sprintf("only 3 addresses in 192.0.2.0/24 belong to nobody, and the temporary cluster that installs the first one needs %d", 4+few),
+	} {
+		changed, _ := change(t, text, "boot-source: 192.0.2.47}", "boot-source: 192.0.2.47, "+strings.Join(all[:n], ", ")+"}")
+		_, line = change(t, changed, "  machines: 192.0.2.0/24", "")
+		if _, err := read(t, changed); err == nil || err.Error() != fmt.Sprintf("%d: %s", line, want) {
+			t.Errorf("got  %v\nwant %d: %s", err, line, want)
+		}
+	}
+}
+
+func TestAnImageOfTheSitesOwn(t *testing.T) {
+	text, _ := change(t, string(Example), "kubernetes: v1.38.0\n", "kubernetes: v1.38.0\nimage: /srv/images/node.qcow2\n")
+	if s, err := read(t, text); err != nil || s.Image != "/srv/images/node.qcow2" {
+		t.Errorf("got %+v, %v", s, err)
 	}
 }
 

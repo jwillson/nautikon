@@ -212,13 +212,16 @@ How the power control (3d) works:
 
 How the temporary cluster (3e) works:
 
-- **The site's git repository comes first** (done). If it is empty, `nautikon apply --release <folder>` fills it with one
+- **The site's git repository comes first.** If it is empty, `nautikon apply --release <folder>` fills it with one
   commit. After that it belongs to the people of the site, and nautikon only reads it. It can also be on a git server of the
   site's own, whose host key is then in the site file, because nautikon and Flux trust nobody at first sight.
 - **Every node starts from an image that ktistes has built.** `image` in the site file names it, with its other files beside it.
-  Without `image`, nautikon calls ktistes. The gateway gives it to the machines that are installed.
+  Without `image`, nautikon has ktistes build one, for the site's version of Kubernetes. Its disk has only 8 GiB, because each
+  machine writes all of it when it is installed, and then makes its file system as large as its own disk. The gateway gives it
+  to these machines. On a server of the site's own, nautikon only looks whether the image is there.
 - **koptes makes the cluster** in the folder `temporary` in `host.images`: one machine, which is there for about an hour. It has
-  the management cluster's ranges for pods and services, because these never leave a cluster.
+  the management cluster's ranges for pods and services, because these never leave a cluster. `nautikon doctor` counts no
+  memory or room for it, because it is gone before the storage and the platform cluster need theirs.
 - **Nobody has to choose its addresses.** It needs four, and takes the highest in the machines' network that nothing in the site
   file has. `nautikon check` names them.
 - **It runs only what installs machines.** nautikon takes that from the release's own management cluster: Cluster API,
@@ -226,6 +229,8 @@ How the temporary cluster (3e) works:
 - **A cluster gets its network before Flux,** because Flux needs one. nautikon installs Cilium with the version and the settings
   from the repository, so that Flux takes it over without a change. It does so in a way that a second run can repeat after the
   first was killed. For that it downloads `kubectl` and `helm`, each pinned by its checksum.
+- **Still to prove:** all of it together with the real koptes and ktistes. So far, tests have stand-ins for these two. The network,
+  Flux and the services run on a real cluster in CI (`TestRealCluster`), and the gateway with the image on a real machine.
 
 What the release asks of nautikon in parts that are still to come:
 

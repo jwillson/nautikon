@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -42,7 +43,12 @@ func (a App) applyCommand() *cobra.Command {
 				return err
 			}
 			defer func() { err = errors.Join(err, unlock()) }()
-			all, err := (apply.Site{Site: s, Host: h, Secrets: from, Release: release, Program: a.Program, Dial: a.Host.Dial}).Steps()
+			temp, err := os.MkdirTemp("", "nautikon-")
+			if err != nil {
+				return err
+			}
+			defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
+			all, err := (apply.Site{Site: s, Host: h, Secrets: from, Release: release, Program: a.Program, Folder: temp, Dial: a.Host.Dial}).Steps()
 			if err != nil {
 				return err
 			}
