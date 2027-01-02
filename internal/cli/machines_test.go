@@ -102,7 +102,7 @@ func (h realHost) works(commits string) {
 	git := "export GIT_SSH_COMMAND='ssh -i " + h.folder + "/admin -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'\n" +
 		"export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x\n" +
 		"rm -rf /tmp/gitops; git clone --quiet ssh://git@192.0.2.1/srv/git/gitops.git /tmp/gitops; cd /tmp/gitops\n"
-	if got := h.behind(git + "git log --format=%s --reverse 2>/dev/null | xargs; git commit --quiet --allow-empty -m another; git push --quiet origin HEAD:main"); got != commits {
+	if got := h.behind(git + "{ git log --format=%s --reverse 2>/dev/null || true; } | xargs; git commit --quiet --allow-empty -m another; git push --quiet origin HEAD:main"); got != commits {
 		h.Errorf("git has the commits %q, want %q", got, commits)
 	}
 }
