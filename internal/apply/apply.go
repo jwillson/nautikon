@@ -53,7 +53,7 @@ func (s Site) Steps() ([]steps.Step, error) {
 	}
 	all = append(all, repository)
 	for _, m := range s.Clusters.Management.Machines {
-		all = append(all, s.Host.Node(m))
+		all = append(all, s.Host.Node(m, nil))
 	}
 	return append(all, s.image(on)), nil
 }

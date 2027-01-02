@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -97,9 +98,10 @@ func (h *Host) Machine(m site.Machine, i Download, k Keys) steps.Step {
 }
 
 // Node is the step that makes a machine for one of the clusters. It stays as it is, on or
-// off: Cluster API starts it, and Tinkerbell then installs it.
-func (h *Host) Node(m site.Machine) steps.Step {
-	return h.machine(m, false, func(ctx context.Context) error { return h.defineNode(ctx, m) })
+// off: Cluster API starts it, and Tinkerbell then installs it. The files are for its root
+// alone, which finds them under their names in /sys/firmware/qemu_fw_cfg/by_name.
+func (h *Host) Node(m site.Machine, files map[string][]byte) steps.Step {
+	return h.machine(m, false, func(ctx context.Context) error { return h.defineNode(ctx, m, files) })
 }
 
 func (h *Host) machine(m site.Machine, runs bool, define func(context.Context) error) steps.Step {
@@ -190,11 +192,22 @@ func (h *Host) defineMachine(ctx context.Context, m site.Machine, i Download, k 
 
 // defineNode makes the disk of a cluster's machine, and then the machine. Once Tinkerbell
 // has installed it, the disk has a part of the cluster on it, and it stays.
-func (h *Host) defineNode(ctx context.Context, m site.Machine) error {
+func (h *Host) defineNode(ctx context.Context, m site.Machine, files map[string][]byte) error {
 	system := h.disk(m.Name, "system")
 	log := filepath.Join(filepath.Dir(system), "console.log")
 	if err := folder(filepath.Dir(system)); err != nil {
 		return err
+	}
+	paths := map[string]string{}
+	for name, data := range files {
+		paths[name] = filepath.Join(filepath.Dir(system), path.Base(name))
+		// libvirt gives it to QEMU's user, as it does with the disks.
+		if err := write(paths[name], 0o600, func(file io.Writer) error {
+			_, err := file.Write(data)
+			return err
+		}); err != nil {
+			return err
+		}
 	}
 	// libvirt would make it too, but so that only root can read it. It can do that later,
 	// when the file gets too long.
@@ -211,7 +224,7 @@ func (h *Host) defineNode(ctx context.Context, m site.Machine) error {
 	outside, _ := h.cards(m)
 	return h.libvirt.Define(ctx, libvirt.Spec{
 		Name: m.Name, UUID: h.uuid(m.Name), CPUs: int(m.CPUs), Memory: int(m.MemoryGiB), Netboot: true, Log: log,
-		Disks: []libvirt.Disk{{File: system, Serial: "system"}}, Cards: outside,
+		Disks: []libvirt.Disk{{File: system, Serial: "system"}}, Cards: outside, Files: paths,
 	})
 }
 

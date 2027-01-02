@@ -274,6 +274,7 @@ func TestAMachineThatStartsFromTheNetwork(t *testing.T) {
 	node := libvirt.Spec{
 		Name: "platform-0", UUID: id1, CPUs: 2, Memory: 4, Netboot: true, Log: `/srv/<a> & 'b' "c"/console.log`,
 		Disks: []libvirt.Disk{{File: "/srv/system.qcow2", Serial: "system"}}, Cards: []libvirt.Card{{MAC: "52:54:00:00:00:01", Network: "default"}},
+		Files: map[string]string{"opt/org.example/two": "/srv/two", "opt/org.example/one": `/srv/<a> & 'b' "c"/one`},
 	}
 	if err := h.Define(t.Context(), node); err != nil {
 		t.Fatal(err)
@@ -285,6 +286,8 @@ func TestAMachineThatStartsFromTheNetwork(t *testing.T) {
 		"a file with what it says":                          "<log file='/srv/&lt;a&gt; &amp; &apos;b&apos; &quot;c&quot;/console.log' append='on'/>",
 		"a console for virsh console":                       "<console type='pty'",
 		"its disk":                                          "<target dev='vda' bus='virtio'/>\n      <serial>system</serial>",
+		"files that only it can read": "<sysinfo type='fwcfg'>\n    <entry name='opt/org.example/one' file='/srv/&lt;a&gt; &amp; &apos;b&apos; &quot;c&quot;/one'/>\n" +
+			"    <entry name='opt/org.example/two' file='/srv/two'/>\n  </sysinfo>",
 	} {
 		if !strings.Contains(text, part) {
 			t.Errorf("the machine doesn't have %s: no %s in\n%s", what, part, text)
@@ -297,7 +300,7 @@ func TestAMachineThatStartsFromTheNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	text = virsh.Ask(t, "dumpxml", id2)
-	for _, part := range []string{"<boot dev='network'", "secure-boot", "<log "} {
+	for _, part := range []string{"<boot dev='network'", "secure-boot", "<log ", "<sysinfo"} {
 		if strings.Contains(text, part) {
 			t.Errorf("the keeper, which starts from its disk, has %s", part)
 		}

@@ -485,10 +485,13 @@ func TestTheKeepersMachine(t *testing.T) {
 	}
 }
 
+// hidden is what only the cluster's machine may read.
+var hidden = map[string][]byte{"opt/org.example/secret": []byte("hunter2")}
+
 // node makes the first machine of the management cluster.
 func (w *world) node() (string, error) {
 	return w.build(func(h *host.Host) []steps.Step {
-		return []steps.Step{h.Network(), h.Node(w.Site.Clusters.Management.Machines[0])}
+		return []steps.Step{h.Network(), h.Node(w.Site.Clusters.Management.Machines[0], hidden)}
 	})
 }
 
@@ -502,12 +505,25 @@ func TestTheMachineOfACluster(t *testing.T) {
 	definition := w.Virsh.Ask(t, "dumpxml", "management-0")
 	w.want(definition, nil,
 		"<vcpu placement='static'>4</vcpu>", "<memory unit='KiB'>8388608</memory>", "<boot dev='hd'/>\n    <boot dev='network'/>",
-		"<source file='"+dir+"/system.qcow2'/>", "<log file='"+dir+"/console.log' append='on'/>", "<source network='example'/>")
+		"<source file='"+dir+"/system.qcow2'/>", "<log file='"+dir+"/console.log' append='on'/>", "<source network='example'/>",
+		"<entry name='opt/org.example/secret' file='"+dir+"/secret'/>")
 	if strings.Count(definition, "<disk ") != 1 || strings.Count(definition, "<interface ") != 1 {
 		t.Errorf("got %s", definition)
 	}
 	w.want(w.Virsh.Ask(t, "dominfo", "management-0"), nil, "State:          shut off", "Autostart:      enable")
 	w.want(w.qemuImg("info", filepath.Join(dir, "system.qcow2")), nil, "virtual size: 40 GiB")
+	secret := filepath.Join(dir, "secret")
+	secretIsThere := func() {
+		t.Helper()
+		info, err := os.Stat(secret)
+		if err != nil || info.Mode() != 0o600 {
+			t.Errorf("got %v, %v", info, err)
+		}
+		if text, err := os.ReadFile(secret); err != nil || string(text) != "hunter2" {
+			t.Errorf("got %q, %v", text, err)
+		}
+	}
+	secretIsThere()
 	// Otherwise libvirt would make it, and only root could read it.
 	log := filepath.Join(dir, "console.log")
 	if info, err := os.Stat(log); err != nil || info.Mode() != 0o600 {
@@ -538,6 +554,10 @@ func TestTheMachineOfACluster(t *testing.T) {
 	if err := errors.Join(os.WriteFile(log, []byte("its last words"), 0o600), os.Chmod(log, 0o400)); err != nil {
 		t.Fatal(err)
 	}
+	// While it is on, libvirt gives this file to QEMU's user.
+	if err := errors.Join(os.WriteFile(secret, []byte("an older one"), 0o600), os.Chmod(secret, 0)); err != nil {
+		t.Fatal(err)
+	}
 	w.Virsh.Ask(t, "destroy", "management-0")
 	w.Virsh.Ask(t, "undefine", "management-0")
 	got, err = w.node()
@@ -548,6 +568,19 @@ func TestTheMachineOfACluster(t *testing.T) {
 	}
 	if again := w.Virsh.Ask(t, "dumpxml", "management-0"); again != definition {
 		t.Errorf("first it was\n%s\nand then\n%s", definition, again)
+	}
+	secretIsThere()
+}
+
+func TestAMachineWithoutSecrets(t *testing.T) {
+	w := newWorld(t)
+	w.qemuImg("--version")
+	got, err := w.build(func(h *host.Host) []steps.Step {
+		return []steps.Step{h.Network(), h.Node(w.Site.Clusters.Platform.Machines[0], nil)}
+	})
+	w.want(got, err, "made     the machine platform-0, in ")
+	if definition := w.Virsh.Ask(t, "dumpxml", "platform-0"); strings.Contains(definition, "sysinfo") {
+		t.Errorf("got %s", definition)
 	}
 }
 
@@ -725,7 +758,7 @@ type end struct{}
 // each makes one machine of each kind.
 func (w *world) each(i host.Download) func(*host.Host) []steps.Step {
 	return func(h *host.Host) []steps.Step {
-		return []steps.Step{h.Network(), h.Machine(w.Site.Gateway(), i, keys), h.Node(w.Site.Clusters.Management.Machines[0])}
+		return []steps.Step{h.Network(), h.Machine(w.Site.Gateway(), i, keys), h.Node(w.Site.Clusters.Management.Machines[0], hidden)}
 	}
 }
 

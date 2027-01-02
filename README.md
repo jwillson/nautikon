@@ -112,8 +112,8 @@ what `render` has made.
 `render --secrets <folder>` puts them in. It needs the program [sops](https://github.com/getsops/sops), 3.13 or later.
 The folder holds:
 
-- `keys/`: a key for each cluster that reads secrets, ssh keys, the key that signs the site's images, and all that the keeper
-  knows. **Only these must stay secret.**
+- `keys/`: for each cluster its CA, the key with which it encrypts what it stores, and the key that reads its secrets. Also
+  ssh keys, the key that signs the site's images, and all that the keeper knows. **Only these must stay secret.**
   Keep a copy of the folder in a safe place: without the keys, nobody can read the site's secrets again.
 - `site/`: the files for the repository. The secret ones are encrypted, each for the one cluster that needs it.
 

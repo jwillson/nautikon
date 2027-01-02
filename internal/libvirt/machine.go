@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -102,6 +103,10 @@ type Spec struct {
 	// NetworkFirst wants that. Tinkerbell installs a machine that way.
 	Netboot bool
 	Log     string // the path of a file that gets what the machine says on its console
+
+	// Files are the paths of files that root on the machine can read, by the names under which
+	// Linux shows them in /sys/firmware/qemu_fw_cfg/by_name.
+	Files map[string]string
 }
 
 // Disk is a disk of a machine.
@@ -183,7 +188,11 @@ func (s Spec) xml() element {
 		el("channel", "type", "unix")(el("target", "type", "virtio", "name", "org.qemu.guest_agent.0")()),
 		el("rng", "model", "virtio")(el("backend", "model", "random")("/dev/urandom")),
 	)
-	return el("domain", "type", "kvm")(
+	var files []any
+	for _, name := range slices.Sorted(maps.Keys(s.Files)) {
+		files = append(files, el("entry", "name", name, "file", s.Files[name])())
+	}
+	about := []any{
 		el("name")(s.Name),
 		el("uuid")(s.UUID),
 		el("memory", "unit", "GiB")(strconv.Itoa(s.Memory)),
@@ -198,7 +207,11 @@ func (s Spec) xml() element {
 		),
 		el("on_crash")("restart"),
 		el("devices")(devices...),
-	)
+	}
+	if files != nil {
+		about = append(about, el("sysinfo", "type", "fwcfg")(files...))
+	}
+	return el("domain", "type", "kvm")(about...)
 }
 
 // bootOrder is the part of a definition that says from what a machine starts, if it can do so

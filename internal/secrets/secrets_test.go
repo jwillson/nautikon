@@ -332,6 +332,8 @@ func TestHalfOfAPairIsRefused(t *testing.T) {
 		{"keys/unsealer.yaml", "keys/unsealer.yaml is missing, and it belongs to site/platform/unsealer-token.sops.yaml"},
 		{"keys/keeper-ca.pem", "keys/keeper-ca.pem is missing, and it belongs to site/platform/unsealer-ca.crt"},
 		{"keys/power-ca.pem", "keys/power-ca.pem is missing, and it belongs to site/management/bmc-ca.crt"},
+		{"keys/management-ca.pem", "keys/management-ca.pem is missing, and it belongs to keys/management-encryption"},
+		{"keys/platform-encryption", "keys/platform-encryption is missing, and it belongs to keys/platform-ca.pem"},
 	} {
 		dir := made(t)
 		if err := os.Remove(filepath.Join(dir, test.lost)); err != nil {

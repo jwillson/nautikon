@@ -63,7 +63,7 @@ func Make(ctx context.Context, dir string, s *site.Site) ([]string, error) {
 		}
 	}
 	// Everything is made before the first file is written.
-	for _, part := range []func(context.Context) error{m.clusters, m.ssh, m.storage, m.keeper, m.power, m.images} {
+	for _, part := range []func(context.Context) error{m.clusters, m.own, m.ssh, m.storage, m.keeper, m.power, m.images} {
 		if err := part(ctx); err != nil {
 			return nil, err
 		}
@@ -199,6 +199,10 @@ func (m *maker) complete() error {
 		}
 	}
 	pairs := [][2]string{{caPublic, caSecret}, {caSecret, caPublic}, {powerCA, managementCA}}
+	for _, c := range m.site.InOrder() {
+		ca, key := clusterCA(c.Name), clusterKey(c.Name)
+		pairs = append(pairs, [2]string{ca, key}, [2]string{key, ca})
+	}
 	if m.site.Runs("unseal") {
 		pairs = append(pairs, [2]string{unsealerFile, platformToken}, [2]string{keeperCA, platformCA})
 	}

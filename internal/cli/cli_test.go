@@ -166,11 +166,17 @@ func TestSecretsSaysWhatItMade(t *testing.T) {
   keys/keeper-ca.pem
   keys/keeper.ssh
   keys/login.ssh
+  keys/management-ca.pem
+  keys/management-encryption
   keys/management.ssh
+  keys/platform-ca.pem
+  keys/platform-encryption
   keys/platform.agekey
   keys/platform.ssh
   keys/power-ca.pem
   keys/power-password
+  keys/storage-ca.pem
+  keys/storage-encryption
   keys/storage.agekey
   keys/storage.ssh
   keys/unsealer.yaml
