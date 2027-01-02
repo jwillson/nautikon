@@ -273,26 +273,8 @@ func TestRealControllers(t *testing.T) {
 	time.Sleep(5 * time.Second)
 	stop()
 	r.to.Control()
-	stopTouching := make(chan struct{})
-	touched := make(chan int)
-	go func() {
-		n := 0
-		for ; ; n++ {
-			select {
-			case <-stopTouching:
-				touched <- n
-				return
-			case <-time.After(300 * time.Millisecond):
-				if os.Getenv("TOUCH") == "" {
-					continue
-				}
-				r.to.Do("annotate", "--overwrite", "crd", "clusters.cluster.x-k8s.io", fmt.Sprintf("touched=%d", n))
-			}
-		}
-	}()
+	// At once, because then a controller sometimes sees its object before the cluster.
 	r.run(handOver[1])
-	close(stopTouching)
-	t.Logf("touched %d times", <-touched)
 	before := r.knows()
 	r.run(handOver[2])
 	time.Sleep(20 * time.Second)

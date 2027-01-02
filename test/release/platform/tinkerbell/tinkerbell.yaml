@@ -1,0 +1,44 @@
+# Tinkerbell installs the machines over the network. The site's gateway gives them their addresses,
+# so here it only says from where they start.
+apiVersion: v1
+kind: Namespace
+metadata: {name: tinkerbell}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata: {name: tinkerbell, namespace: flux-system}
+spec: {type: oci, interval: 1h, url: 'oci://ghcr.io/tinkerbell/charts'}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: tinkerbell, namespace: tinkerbell}
+spec:
+  interval: 1h
+  timeout: 10m
+  chart: {spec: {chart: tinkerbell, version: v0.25.0, sourceRef: {kind: HelmRepository, name: tinkerbell, namespace: flux-system}}}
+  postRenderers:
+  - kustomize:
+      # Docker Hub doesn't let everybody in at all times.
+      images:
+      - {name: nginx, newName: public.ecr.aws/docker/library/nginx}
+      - {name: bash, newName: public.ecr.aws/docker/library/bash}
+      # It is ready when it has all that the machines load. That is the last thing which the script makes.
+      patches:
+      - target: {kind: Deployment, name: hookos}
+        patch: |
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata: {name: hookos}
+          spec: {template: {spec: {containers: [{name: download-hook, readinessProbe: {periodSeconds: 5, exec: {command: [test, -e, /output/vmlinuz-x86_64]}}}]}}}
+  values:
+    publicIP: ${SITE_MANAGEMENT_ADDRESS_BOOT}
+    artifactsFileServer: http://${SITE_MANAGEMENT_ADDRESS_FILES}:7173
+    trustedProxies: ['${SITE_MANAGEMENT_PODS}']
+    deployment:
+      envs:
+        globals: {enableTootles: false, enableUI: false, enableSecondstar: false}
+        smee: {dhcpMode: proxy}
+      init: {sourceInterface: enp1s0}
+    optional:
+      hookos: {arch: x86_64, kernelVersion: '6.6'}
+      kubevip: {enabled: true}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/rand/v2"
 	"net/netip"
@@ -22,9 +23,17 @@ import (
 	"github.com/jwillson/nautikon/internal/site"
 )
 
-// TestMain makes this program nautikon itself when TestRealMachines starts it, which wants
-// to kill it. All is real but the memory: the computer needn't have enough for the whole site.
+// TestMain makes this program nautikon itself when a test with real machines starts it, which
+// wants to kill it. All is real but the memory: the computer needn't have enough for the whole
+// site. It can also be koptes, which nautikon starts.
 func TestMain(m *testing.M) {
+	if os.Getenv("NAUTIKON_TEST_KOPTES") != "" {
+		if err := koptesRun(context.Background(), os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	path := os.Getenv("NAUTIKON_TEST_PROGRAM")
 	if path == "" {
 		os.Exit(m.Run())
@@ -59,11 +68,47 @@ type realHost struct {
 // The machines that nautikon makes there, with their addresses.
 var realMachines = map[string]string{"small-gateway": "192.0.2.1", "small-keeper": "192.0.2.12"}
 
+// newHost returns this computer, with a folder for a site and the key of its admin.
+func newHost(t *testing.T) realHost {
+	t.Helper()
+	h := realHost{t, t.TempDir(), remotetest.Program(t)}
+	h.must("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "admin", "-f", h.folder+"/admin")
+	return h
+}
+
+// describes writes the site file for an image, with some changes, and what koptes does. Then it
+// makes the secrets.
+func (h realHost) describes(image, koptes string, changes ...string) {
+	h.Helper()
+	text, err := os.ReadFile("../../test/site.yaml")
+	if err != nil {
+		h.Fatal(err)
+	}
+	key, err := os.ReadFile(h.folder + "/admin.pub")
+	if err != nil {
+		h.Fatal(err)
+	}
+	text = []byte(strings.NewReplacer(append([]string{"ADMIN", strings.TrimSpace(string(key)), "IMAGE", image}, changes...)...).Replace(string(text)))
+	if err := errors.Join(
+		os.WriteFile(h.folder+"/site.yaml", text, 0o600),
+		os.Mkdir(h.folder+"/bin", 0o700),
+		os.WriteFile(h.folder+"/bin/koptes", []byte("#!/bin/sh\n"+koptes+"\n"), 0o700),
+	); err != nil {
+		h.Fatal(err)
+	}
+	h.Log(h.must(h.nautikon("doctor")...))
+	h.must(h.nautikon("secrets", "--to", h.folder+"/secrets")...)
+}
+
 // run runs a program, and returns what it prints.
-func (h realHost) run(args ...string) (string, error) {
+func (h realHost) run(args ...string) (string, error) { return h.show(io.Discard, args...) }
+
+// show does the same, and shows at once what it prints.
+func (h realHost) show(to io.Writer, args ...string) (string, error) {
 	var out strings.Builder
+	both := io.MultiWriter(&out, to)
 	err := program.Run(h.Context(), program.Cmd{
-		Args: args, Env: []string{"NAUTIKON_TEST_PROGRAM=" + h.program, "PATH=" + h.folder + "/bin:" + os.Getenv("PATH")}, Stdout: &out, Stderr: &out,
+		Args: args, Env: []string{"NAUTIKON_TEST_PROGRAM=" + h.program, "PATH=" + h.folder + "/bin:" + os.Getenv("PATH")}, Stdout: both, Stderr: both,
 	})
 	if err != nil {
 		err = errors.Join(err, errors.New(out.String()))
@@ -300,26 +345,8 @@ func TestRealMachines(t *testing.T) {
 	if os.Getenv("NAUTIKON_TEST_MACHINES") == "" {
 		t.Skip("only on a computer that test/host.sh has made ready")
 	}
-	h := realHost{t, t.TempDir(), remotetest.Program(t)}
-	h.must("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "admin", "-f", h.folder+"/admin")
-	text, err := os.ReadFile("../../test/site.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := os.ReadFile(h.folder + "/admin.pub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	text = []byte(strings.NewReplacer("ADMIN", strings.TrimSpace(string(key)), "IMAGE", imagetest.New(t, h.folder, "node", "1.38.0")).Replace(string(text)))
-	if err := errors.Join(
-		os.WriteFile(h.folder+"/site.yaml", text, 0o600),
-		os.Mkdir(h.folder+"/bin", 0o700),
-		os.WriteFile(h.folder+"/bin/koptes", []byte("#!/bin/sh\necho '"+noKoptes+"' >&2\nexit 1\n"), 0o700),
-	); err != nil {
-		t.Fatal(err)
-	}
-	t.Log(h.must(h.nautikon("doctor")...))
-	h.must(h.nautikon("secrets", "--to", h.folder+"/secrets")...)
+	h := newHost(t)
+	h.describes(imagetest.New(t, h.folder, "node", "1.38.0"), "echo '"+noKoptes+"' >&2\nexit 1")
 
 	defer func() {
 		if t.Failed() {

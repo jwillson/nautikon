@@ -9,24 +9,22 @@ permissions:
   contents: read
 
 jobs:
-  controllers:
+  installation:
     strategy:
       fail-fast: false
       matrix:
-        touch: ['', 'yes']
-        n: [1, 2, 3, 4, 5]
+        n: [1]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: |
-          sudo apt-get update -q && sudo apt-get install -y -q libvirt-clients
-          test/sops.sh
-      - env:
-          NAUTIKON_TEST_CONTROLLERS: 'yes'
-          TOUCH: ${{ matrix.touch }}
-        run: go test -v -timeout 10m -run TestRealControllers ./internal/install
-
+      - run: test/host.sh
+      - name: test
+        env:
+          NAUTIKON_TEST_INSTALLATION: 'yes'
+        run: |
+          (while sleep 60; do echo "== used $(free -m | awk 'NR == 2 {print $3 " MB, free for programs " $7} NR == 3 {print ", swap " $3}' | tr -d '\n'), load $(cut -d' ' -f1 /proc/loadavg), disk $(df --output=used -BG / | tail -n 1)"; done) &
+          sg libvirt -c "$(which go) test -v -timeout 75m -run TestRealInstallation ./internal/cli"
