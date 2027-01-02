@@ -18,6 +18,8 @@ developers publish packages, and no image for production. nautikon's platform ne
 The container listens on port 8080 without TLS, so a gateway has to stand in front of it. It runs as root, because it
 starts each person's session as that person. If its configuration is wrong, it stops and says why.
 
+Volumes for what it writes, at `/tmp`, `/home` and `/var/lib/ondemand-nginx`, may be empty. The last one isn't needed.
+
 ## What is inside
 
 Everything is as its makers publish it. Nothing is changed.

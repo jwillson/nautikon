@@ -25,5 +25,7 @@ cp /ood-config/clusters.d/*.yml /etc/ood/config/clusters.d/
 /opt/ood/ood-portal-generator/sbin/update_ood_portal --force
 # In files the logs would grow without limit, and nobody would collect them.
 sed -i -E 's#^( *(Error|Custom)Log +)"[^"]*"#\1/dev/stdout#' /etc/apache2/sites-available/ood-portal.conf
-# The configuration of the portal's own apps. /var/lib/ondemand-nginx may be an empty volume.
+# The configuration of the portal's own apps. With an empty volume in this place there are none to renew, and
+# everybody may change everybody's.
+cp -a --update=none /usr/local/share/ondemand-nginx/. /var/lib/ondemand-nginx/
 /opt/ood/nginx_stage/sbin/nginx_stage app_reset --sub-uri=/pun
