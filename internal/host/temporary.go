@@ -23,14 +23,70 @@ import (
 	"github.com/jwillson/nautikon/internal/steps"
 )
 
+// forTemporary is the file in which koptes reads what to make. All that belongs to the cluster
+// is in the same folder.
+func (h *Host) forTemporary() string {
+	return filepath.Join(h.site.Host.Images, "temporary", "cluster.yaml")
+}
+
+// HasTemporary says whether there is still something of the temporary cluster.
+func (h *Host) HasTemporary() bool {
+	_, err := os.Stat(h.forTemporary())
+	return err == nil
+}
+
+// Installing says whether the temporary cluster has something to do, or is still there. Once
+// there is something on the disks of the management cluster, nobody installs it again.
+func (h *Host) Installing(ctx context.Context) bool {
+	return h.HasTemporary() || !slices.ContainsFunc(h.site.Clusters.Management.Machines, func(m site.Machine) bool { return h.Empty(ctx, m) != nil })
+}
+
+// EndTemporary is the step that removes the temporary cluster with all that is on it.
+func (h *Host) EndTemporary() steps.Step {
+	return steps.Step{
+		Name: "the end of the temporary cluster",
+		Missing: func(context.Context) (string, error) {
+			if h.HasTemporary() {
+				return "it is still there", nil
+			}
+			return "", nil
+		},
+		// koptes leaves the file. So as long as it is there, koptes may not be done.
+		Make: func(ctx context.Context) error {
+			if err := h.system.Run(ctx, run.Cmd{Args: []string{"koptes", "destroy", "--config", h.forTemporary(), "--yes"}}); err != nil {
+				return err
+			}
+			return os.Remove(h.forTemporary())
+		},
+	}
+}
+
+// StartOver says how a person removes the machines of a cluster, and the temporary cluster with
+// them. Then the next run begins again.
+func (h *Host) StartOver(machines []site.Machine, temporary bool) string {
+	names := ""
+	for _, m := range machines {
+		names += " " + m.Name
+	}
+	text := "If nothing on its machines has to stay, these commands remove them, and the next nautikon apply begins again:"
+	if temporary {
+		text += "\n  koptes destroy --config " + h.forTemporary() + " --yes && rm " + h.forTemporary()
+	}
+	return text + `
+  for m in` + names + `; do
+    virsh --connect qemu:///system destroy $m
+    virsh --connect qemu:///system undefine --nvram $m
+    rm -rf ` + filepath.Join(h.site.Host.Images, "machines") + `/$m
+  done`
+}
+
 // Temporary is the step that has koptes make the temporary cluster from an image. It leaves
 // the way into the cluster in the file kubeconfig. The cluster has no network yet.
 func (h *Host) Temporary(image string, login secrets.SSHKey, kubeconfig string) steps.Step {
 	c := h.site.Temporary()
 	m := c.Machines[0]
-	// Here koptes keeps all that belongs to the cluster.
-	dir := filepath.Join(h.site.Host.Images, "temporary")
-	file := filepath.Join(dir, "cluster.yaml")
+	file := h.forTemporary()
+	dir := filepath.Dir(file)
 	return steps.Step{
 		Name: "the temporary cluster",
 		Missing: func(ctx context.Context) (string, error) {
@@ -75,7 +131,7 @@ func (h *Host) Temporary(image string, login secrets.SSHKey, kubeconfig string) 
 	}
 }
 
-// forKoptes returns the file in which koptes reads what to make.
+// forKoptes returns what koptes reads in that file.
 func (h *Host) forKoptes(c site.NamedCluster, image string, login secrets.SSHKey) []byte {
 	s, m := h.site, c.Machines[0]
 	type object = map[string]any

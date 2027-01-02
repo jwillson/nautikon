@@ -38,8 +38,10 @@ func Examine(ctx context.Context, s System, site *site.Site) (*Host, []Finding) 
 		{Need: "systemd, which runs the power control", Err: s.systemd()},
 		{Need: "the programs virsh, qemu-img, git and ssh", Err: s.programs("virsh", "qemu-img", "git", "ssh")},
 		{Need: "sops, which encrypts the site's secrets", Err: s.sops()},
-		{Need: "koptes, which makes the temporary cluster", Err: s.koptes()},
 		{Need: "an image for the clusters' machines, or ktistes, which builds one", Err: h.canStart(ctx)},
+	}
+	if h.Installing(ctx) {
+		all = append(all, Finding{Need: "koptes, which makes the temporary cluster", Err: s.koptes()})
 	}
 	known := false // what libvirt has
 	if s.Find("virsh") {

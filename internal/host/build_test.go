@@ -27,6 +27,7 @@ import (
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/secrets"
+	"github.com/jwillson/nautikon/internal/site"
 	"github.com/jwillson/nautikon/internal/steps"
 )
 
@@ -570,6 +571,87 @@ func TestTheMachineOfACluster(t *testing.T) {
 		t.Errorf("first it was\n%s\nand then\n%s", definition, again)
 	}
 	secretIsThere()
+}
+
+// Tinkerbell erases a machine's disk. So nautikon has to know for sure that there is nothing.
+func TestAnEmptyDisk(t *testing.T) {
+	w := newWorld(t)
+	w.qemuImg("--version")
+	temporary := t.TempDir()
+	t.Setenv("TMPDIR", temporary)
+	m := w.Site.Clusters.Management.Machines[0]
+	empty := func() error {
+		h, _ := host.Examine(t.Context(), w.System(), w.Site)
+		return h.Empty(t.Context(), m)
+	}
+	if err := empty(); err != nil {
+		t.Errorf("a machine that isn't there: %v", err)
+	}
+	got, err := w.node()
+	w.want(got, err, "made  ")
+	if err := empty(); err != nil {
+		t.Errorf("a new machine: %v", err)
+	}
+	disk := filepath.Join(w.Site.Host.Images, "machines", "management-0", "system.qcow2")
+	// While the machine is on, only QEMU's user can read its disk.
+	if err := os.Chmod(disk, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := empty(); err != nil {
+		t.Errorf("a new machine that is on: %v", err)
+	}
+	for _, size := range []site.Count{20, 400} { // somebody has changed the site file
+		m.SystemDiskGiB = size
+		if err := empty(); err != nil {
+			t.Errorf("a new machine that should have %d GiB: %v", size, err)
+		}
+	}
+	if err := os.Chmod(disk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Run(t.Context(), run.Cmd{Args: []string{"qemu-io", "-c", "write 20G 512", disk}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := empty(); err == nil || err.Error() != "management-0 has something on its disk, "+disk {
+		t.Errorf("a machine with a single sector on its disk: %v", err)
+	}
+	if files := list(t, temporary); len(files) > 0 {
+		t.Errorf("there is still %q", files)
+	}
+}
+
+func TestTheAddressesOfTheCards(t *testing.T) {
+	w := newWorld(t)
+	w.qemuImg("--version")
+	if _, err := w.node(); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := host.Examine(t.Context(), w.System(), w.Site)
+	all := h.MACs(w.Site.Clusters.Management.Machines)
+	if len(all) != 3 || !strings.Contains(w.Virsh.Ask(t, "dumpxml", "management-0"), "<mac address='"+all["management-0"]+"'/>") || all["management-0"] == all["management-1"] {
+		t.Errorf("got %v", all)
+	}
+}
+
+// The host has started again, or somebody has turned the machines off.
+func TestTurningMachinesOn(t *testing.T) {
+	w := newWorld(t)
+	w.qemuImg("--version")
+	machines := w.Site.Clusters.Management.Machines
+	_, err := w.build(func(h *host.Host) []steps.Step {
+		return []steps.Step{h.Network(), h.Node(machines[0], nil), h.Node(machines[1], nil), h.Node(w.Site.Clusters.Platform.Machines[0], nil)}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Virsh.Ask(t, "start", "management-1")
+	h, _ := host.Examine(t.Context(), w.System(), w.Site)
+	w.Virsh.Calls = nil
+	if err := h.TurnOn(t.Context(), machines); err != nil || w.changes() != "start" {
+		t.Errorf("got %v, and it did %q", err, w.changes())
+	}
+	w.want(w.Virsh.Ask(t, "dominfo", "management-0"), nil, "State:          running")
+	w.want(w.Virsh.Ask(t, "dominfo", "platform-0"), nil, "State:          shut off")
 }
 
 func TestAMachineWithoutSecrets(t *testing.T) {

@@ -228,6 +228,63 @@ func (h *Host) defineNode(ctx context.Context, m site.Machine, files map[string]
 	})
 }
 
+// Empty returns an error if there is something on the disk of a cluster's machine, or ever was.
+// The first thing that somebody writes makes its file longer. Everybody sees that, also while
+// the machine is on and only QEMU may read the file.
+func (h *Host) Empty(ctx context.Context, m site.Machine) error {
+	disk := h.disk(m.Name, "system")
+	its, err := os.Stat(disk)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "nautikon-disk")
+	if err != nil {
+		return err
+	}
+	fresh := filepath.Join(dir, "system.qcow2")
+	err = h.create(ctx, fresh, m.SystemDiskGiB)
+	size := int64(0)
+	if info, err := os.Stat(fresh); err == nil {
+		size = info.Size()
+	}
+	if err := errors.Join(err, os.RemoveAll(dir)); err != nil {
+		return err
+	}
+	// A disk of another size differs by 16 bytes per GiB, and a write by more than this.
+	if its.Size() >= size+64<<10 {
+		return fmt.Errorf("%s has something on its disk, %s", m.Name, disk)
+	}
+	return nil
+}
+
+// TurnOn starts those of some machines that are off.
+func (h *Host) TurnOn(ctx context.Context, machines []site.Machine) error {
+	if err := h.look(ctx); err != nil {
+		return err
+	}
+	for _, m := range h.machines {
+		if m.Running || !slices.ContainsFunc(machines, func(wanted site.Machine) bool { return wanted.Name == m.Name }) {
+			continue
+		}
+		if err := h.libvirt.Start(ctx, m.UUID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MACs returns the address of each machine's card in the machines' network.
+func (h *Host) MACs(machines []site.Machine) map[string]string {
+	all := map[string]string{}
+	for _, m := range machines {
+		all[m.Name] = h.mac(m.Name, "machines")
+	}
+	return all
+}
+
 // keep makes an empty disk if there is none. The machine can be a new one for an old site.
 func (h *Host) keep(ctx context.Context, path string, size site.Count) error {
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {

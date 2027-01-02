@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,6 +62,16 @@ func (k *withKoptes) mint() error {
 // build is a run of nautikon, as far as the temporary cluster goes.
 func (k *withKoptes) build() (string, error) {
 	k.t.Helper()
+	if err := os.RemoveAll(k.kubeconfig); err != nil {
+		k.t.Fatal(err)
+	}
+	return k.run(func(h *host.Host) []steps.Step {
+		return []steps.Step{h.Temporary("/images/node.qcow2", k.login, k.kubeconfig)}
+	})
+}
+
+func (k *withKoptes) run(list func(*host.Host) []steps.Step) (string, error) {
+	k.t.Helper()
 	system := k.System()
 	others := system.Run
 	system.Run = func(ctx context.Context, c run.Cmd) error {
@@ -79,13 +90,10 @@ func (k *withKoptes) build() (string, error) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, k.Machine.Address.String())
 	}
-	if err := os.RemoveAll(k.kubeconfig); err != nil {
-		k.t.Fatal(err)
-	}
 	k.calls = nil
 	h, _ := host.Examine(k.t.Context(), system, k.Site)
 	var out strings.Builder
-	err := steps.Run(k.t.Context(), &out, []steps.Step{h.Temporary("/images/node.qcow2", k.login, k.kubeconfig)})
+	err := steps.Run(k.t.Context(), &out, list(h))
 	return out.String(), err
 }
 
@@ -218,5 +226,144 @@ func TestATemporaryClusterThatFails(t *testing.T) {
 	k.koptes = func() error { return errors.New("koptes: this is enough") }
 	if _, err := k.build(); err == nil || !strings.Contains(err.Error(), "this is enough") || !strings.Contains(k.file(), "ip: 192.0.2.253\n") {
 		t.Errorf("got %v, and koptes reads\n%s", err, k.file())
+	}
+}
+
+func TestTheEndOfTheTemporaryCluster(t *testing.T) {
+	k := newWithKoptes(t)
+	file := filepath.Join(k.Site.Host.Images, "temporary", "cluster.yaml")
+	needed := func(want bool) {
+		t.Helper()
+		h, findings := host.Examine(t.Context(), k.System(), k.Site)
+		if got := h.HasTemporary(); got != want {
+			t.Errorf("there is a temporary cluster: %v", got)
+		}
+		if got := slices.ContainsFunc(findings, func(f host.Finding) bool { return strings.HasPrefix(f.Need, "koptes") }); got != want {
+			t.Errorf("nautikon needs koptes: %v", got)
+		}
+	}
+	end := func(destroy func() error) (string, error) {
+		k.koptes = destroy
+		return k.run(func(h *host.Host) []steps.Step { return []steps.Step{h.EndTemporary()} })
+	}
+	if _, err := k.build(); err != nil {
+		t.Fatal(err)
+	}
+	// There is a management cluster now.
+	for _, m := range k.Site.Clusters.Management.Machines {
+		disk := filepath.Join(k.Site.Host.Images, "machines", m.Name, "system.qcow2")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(disk), 0o711), os.WriteFile(disk, make([]byte, 1<<20), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	needed(true)
+
+	// koptes goes on where it stopped, if it knows the cluster.
+	if got, err := end(func() error { return errors.New("koptes: no luck") }); err == nil || err.Error() != "the end of the temporary cluster: koptes: no luck" {
+		t.Errorf("got %s, %v", got, err)
+	}
+	needed(true)
+	got, err := end(k.Destroy)
+	k.want(got, err, "missing  the end of the temporary cluster: it is still there\n", "made     the end of the temporary cluster, in ")
+	if want := "destroy --config " + file + " --yes"; strings.Join(k.calls, "\n") != want {
+		t.Errorf("koptes got %q", k.calls)
+	}
+	needed(false)
+	got, err = end(k.Destroy)
+	k.want(got, err, "ok       the end of the temporary cluster\n")
+	if len(k.calls) > 0 {
+		t.Errorf("koptes got %q", k.calls)
+	}
+}
+
+// Until there is something on the disks of the management cluster, somebody has to put it there.
+func TestKoptesIsNeededAtFirst(t *testing.T) {
+	w := newWorld(t)
+	w.Program = "koptes"
+	needed := func() bool {
+		_, findings := host.Examine(t.Context(), w.System(), w.Site)
+		return slices.ContainsFunc(findings, func(f host.Finding) bool { return strings.HasPrefix(f.Need, "koptes") && f.Err != nil })
+	}
+	if !needed() {
+		t.Error("nautikon makes the temporary cluster without koptes")
+	}
+	disk := filepath.Join(w.Site.Host.Images, "machines", "management-2", "system.qcow2")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(disk), 0o711), os.WriteFile(disk, make([]byte, 1<<20), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if needed() {
+		t.Error("it is for nothing now, because nautikon never installs a cluster again that is there")
+	}
+}
+
+// What nautikon tells a person to do has to work. Nothing of the cluster is left then, and
+// nothing else is gone.
+func TestStartingOver(t *testing.T) {
+	k := newWithKoptes(t)
+	k.qemuImg("--version")
+	if _, err := k.build(); err != nil {
+		t.Fatal(err)
+	}
+	machines, folder := k.Site.Clusters.Management.Machines, filepath.Join(k.Site.Host.Images, "machines")
+	if _, err := k.run(func(h *host.Host) []steps.Step {
+		return []steps.Step{h.Network(), h.Node(machines[0], nil), h.Node(machines[1], nil), h.Node(k.Site.Clusters.Platform.Machines[0], nil)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	k.Virsh.Ask(t, "start", "management-0")
+	if err := os.WriteFile(filepath.Join(folder, "management-0", "system.qcow2"), make([]byte, 1<<20), 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	h, _ := host.Examine(t.Context(), k.System(), k.Site)
+	if got := h.StartOver(machines, false); strings.Contains(got, "koptes") {
+		t.Errorf("there is no temporary cluster, and nautikon says %s", got)
+	}
+	says, script, _ := strings.Cut(h.StartOver(machines, true), "\n")
+	if !strings.HasPrefix(says, "If nothing on its machines has to stay, ") {
+		t.Errorf("it says %q", says)
+	}
+	// These programs only write down what they are asked for.
+	programs := t.TempDir()
+	calls := filepath.Join(programs, "calls")
+	for _, name := range []string{"koptes", "virsh"} {
+		if err := os.WriteFile(filepath.Join(programs, name), []byte("#!/bin/sh\nprintf '"+name+"'>>"+calls+"\nprintf '\\t%s' \"$@\" >>"+calls+"\necho >>"+calls+"\n"), 0o700); err != nil { //nolint:gosec // somebody has to run it
+			t.Fatal(err)
+		}
+	}
+	if err := run.Run(t.Context(), run.Cmd{Args: []string{"sh", "-c", script}, Env: []string{"PATH=" + programs + ":" + os.Getenv("PATH")}}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for call := range strings.Lines(string(all)) {
+		args := strings.Split(strings.TrimSuffix(call, "\n"), "\t")
+		if args[0] == "koptes" {
+			if want := []string{"koptes", "destroy", "--config", filepath.Join(k.Site.Host.Images, "temporary", "cluster.yaml"), "--yes"}; !slices.Equal(args, want) {
+				t.Errorf("koptes gets %q", args)
+			}
+			if err := k.Destroy(); err != nil {
+				t.Error(err)
+			}
+			continue
+		}
+		if slices.Contains(args, "undefine") && !slices.Contains(args, "--nvram") {
+			t.Errorf("libvirt refuses %q for a machine with UEFI", args)
+		}
+		if err := k.Virsh.Run(t.Context(), run.Cmd{Args: args}); err != nil {
+			t.Log(err) // one of the machines is off, and another one has never been there
+		}
+	}
+	h, _ = host.Examine(t.Context(), k.System(), k.Site)
+	if !h.Installing(t.Context()) || h.HasTemporary() {
+		t.Error("nautikon doesn't begin again")
+	}
+	if got := strings.Fields(k.Virsh.Ask(t, "list", "--all", "--name")); !slices.Equal(got, []string{"platform-0"}) {
+		t.Errorf("there are the machines %q", got)
+	}
+	if left, err := os.ReadDir(folder); err != nil || len(left) != 1 || left[0].Name() != "platform-0" {
+		t.Errorf("there are the folders %v, %v", left, err)
 	}
 }
