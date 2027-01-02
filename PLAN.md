@@ -234,12 +234,47 @@ How the temporary cluster (3e) works:
 - **Still to prove:** all of it together with the real koptes and ktistes. So far, tests have stand-ins for these two. The network,
   Flux and the services run on a real cluster in CI (`TestRealCluster`), and the gateway with the image on a real machine.
 
-What the release asks of nautikon in parts that are still to come:
+How the management cluster (3f) works:
 
-- **The machines of the clusters** need labels and a taint, all under `nautikon/`: `storage-network=true` for a worker on the
-  storage network; `san-role` (`lun`, `mds` or `object`), `san-tier` and the taint `san-storage=true:NoSchedule` for a
-  storage node; `intermittent` (a `NoSchedule` taint) for a machine that is switched off at times. Workers with data disks also get
-  `openebs.io/engine=mayastor`. Without the first one, the driver for shared files never starts.
+- **nautikon only describes it,** to Cluster API and Tinkerbell on the temporary cluster. They do the rest, as they do later
+  for the other two clusters. Tinkerbell has a machine start from the network once, writes the image on its disk, and
+  switches it off and on.
+- **A machine finds everything for its first start on its own disk.** Tinkerbell puts it there together with the image. The
+  other way would be a service that gives it to whoever asks, and the keys of the cluster are a part of it.
+- **The network in which machines are installed has to be trusted all the same.** While Tinkerbell installs a machine, it
+  tells all of that, unencrypted, to whoever names the address of the machine's network card. So only the site's own machines
+  belong in the machines' network, and before milestone 4 the release has to keep the pods of the other clusters away from
+  Tinkerbell.
+- **nautikon installs a machine only if nobody has ever written anything on its disk.** It sees that by the size of the
+  disk's file, also while the machine is on. In every other case it says how a person starts over, and changes nothing.
+- **What Kubernetes stores is encrypted, all of it.** The keys of every cluster are in there. The key for that is in the
+  folder of secrets, and the host gives it to the control planes. Cluster API never sees it.
+- **Every machine has a small proxy** at `kubernetes:7443`, which knows all control planes. So the cluster's shared address,
+  which kube-vip moves from one to another, isn't needed for a start from cold.
+- **The temporary cluster stops before it hands over,** for good. Then nautikon copies what it knows, with who owns what and
+  who has set what. It compares both, and only then may the management cluster begin. So there are never two that look after
+  the same machines, and nothing happens to the machines. If that stops anywhere, the next run goes on. Only at the end does
+  koptes remove the temporary cluster.
+- **nautikon gets into the cluster with a certificate that it makes itself** from the folder of secrets, and that ends after
+  a day. `nautikon kubeconfig` prints one for a person. So nobody has to keep a file from the cluster.
+- **Later runs look at it as at everything else:** whether it answers, has what the repository says, and has all its
+  machines. They turn on machines that are off. They don't change machines yet: that comes with milestone 4, where all
+  clusters need it. If the site file has more or fewer machines than the cluster, nautikon says so and stops.
+- **The control planes' certificates are valid for three years,** the longest that Cluster API allows. A control plane that
+  is made again gets new ones.
+- **Still to prove:** an installation by the real Tinkerbell. So far, a test plays Cluster API and Tinkerbell, with their
+  real kinds of objects on two real API servers (`TestApply`). What a machine does by itself runs for real in containers:
+  writing the image, the first start with cloud-init, and the proxy.
+
+What the release asks of nautikon in parts that are still to come (its `clusters/machines.md` has the whole list):
+
+- **The storage cluster's workers** need the labels `nautikon/san-role` (`lun`, `mds` or `object`) and `nautikon/san-tier`,
+  and the taint `nautikon/san-storage=true:NoSchedule`.
+- **The platform cluster's workers** need a card on the storage network, called `enp6s0`, and the label
+  `nautikon/storage-network=true`. Without it, the driver for shared files never starts. They also need a disk of their own
+  at `/opt/local-path-provisioner`, or a new installation deletes what is there. Those with data disks for Mayastor need the
+  label `openebs.io/engine=mayastor` and 1024 huge pages of 2 MiB.
+- **A machine that is switched off at times** needs the taint `nautikon/intermittent` (`NoSchedule`).
 - **Keycloak's file with the users** carries the name of its realm. nautikon takes that name from the release's own
   `nautikon-realm.json`. The file comes with the rest of the secrets for OpenBao, in milestone 5.
 

@@ -67,10 +67,14 @@ func (s Site) clusters(ctx context.Context, on []remote.Machine) (all []steps.St
 	if now.commit, err = server.Copy(ctx, now.files); err != nil {
 		return nil, err
 	}
-	for _, m := range s.Clusters.Management.Machines {
-		all = append(all, s.Host.Node(m, nil))
+	management, err := s.management()
+	if err != nil {
+		return nil, err
 	}
-	return append(all, s.image(now, on)), nil
+	for _, m := range management.Machines {
+		all = append(all, s.Host.Node(m, management.Files(m)))
+	}
+	return append(all, s.image(now, management, on)), nil
 }
 
 // copied is the site's repository as it was when nautikon got a copy of it.

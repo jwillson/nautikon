@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/image"
 	"github.com/jwillson/nautikon/internal/image/imagetest"
+	"github.com/jwillson/nautikon/internal/kube"
 	"github.com/jwillson/nautikon/internal/power"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	program "github.com/jwillson/nautikon/internal/run"
@@ -129,12 +131,20 @@ func TestApply(t *testing.T) {
 	}
 	// libvirt's test driver only says that it starts the machines. These are there.
 	gateway, keeper := remotetest.Gateway(t, key("login"), key("gateway")), remotetest.Keeper(t, key("login"), key("keeper"))
-	koptes, cluster := hosttest.NewKoptes(t, w, key("login"), key("platform")), clustertest.NewLive(t)
-	wayIn, err := os.ReadFile(cluster.Kubeconfig)
+	koptes, temporary := hosttest.NewKoptes(t, w, key("login"), key("platform")), clustertest.NewLive(t)
+	wayIn, err := os.ReadFile(temporary.Kubeconfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	koptes.Kubeconfig = string(wayIn)
+	keys, err := secrets.ForCluster(folder, w.Site, "management")
+	if err != nil {
+		t.Fatal(err)
+	}
+	management := clustertest.NewWith(t, keys).Live("management-0")
+	for _, c := range []*clustertest.Live{temporary, management} {
+		c.Installers()
+	}
 	w.Systemd = gateway.OnHost
 	system := w.System()
 	system.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -176,20 +186,62 @@ func TestApply(t *testing.T) {
 		}
 		return got
 	}
+	// A machine is installed once Tinkerbell says so, and then there is something on its disk.
+	installed := func() (all int) {
+		for _, workflow := range temporary.List("tinkerbell.org/v1alpha1", "Workflow", "cluster-management") {
+			if kube.Text(workflow, "status", "state") != "SUCCESS" {
+				continue
+			}
+			all++
+			if err := os.Truncate(filepath.Join(w.Site.Host.Images, "machines", kube.Text(workflow, "spec", "hardwareRef"), "system.qcow2"), 1<<20); err != nil {
+				t.Error(err)
+			}
+		}
+		return all
+	}
+	// Each cluster has a way in of its own. Cluster API goes on while nautikon looks.
+	in := func(ctx context.Context, c program.Cmd) error {
+		to := temporary
+		for i, arg := range c.Args {
+			file, _ := strings.CutPrefix(arg, "--kubeconfig=")
+			if filepath.Base(file) != "management.kubeconfig" {
+				continue
+			}
+			if installed() == 0 {
+				return &program.ExitError{Code: 1, Message: "no route to host"}
+			}
+			to = management
+			text, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			c.Args[i] = arg + ".test"
+			if err := os.WriteFile(file+".test", bytes.Replace(text, []byte("https://192.0.2.44:6443"), []byte(management.URL), 1), 0o600); err != nil {
+				return err
+			}
+		}
+		err := to.Run(ctx, c)
+		to.Installing("cluster-management")
+		return err
+	}
 	starts := system.Run
 	system.Run = func(ctx context.Context, c program.Cmd) error {
 		switch name := filepath.Base(c.Args[0]); {
+		case name == "koptes" && c.Args[1] == "destroy":
+			return koptes.Destroy()
 		case name == "koptes":
 			return koptes.Mint()
 		case strings.HasSuffix(name, ".kubectl"), strings.HasSuffix(name, ".helm"):
-			return cluster.Run(ctx, c)
+			return in(ctx, c)
 		case name == "git":
 			// It calls the gateway itself, and not through nautikon.
 			for i, arg := range c.Args {
 				c.Args[i] = strings.Replace(arg, "ssh://git@192.0.2.1/", "ssh://git@"+gateway.Address.String()+"/", 1)
 			}
 			if c.Args[1] == "clone" { // Flux finds the same files there
-				cluster.Repository, cluster.Commit = c.Args[len(c.Args)-1], strings.TrimSpace(read("/srv/git/gitops.git/refs/heads/main"))
+				for _, cluster := range []*clustertest.Live{temporary, management} {
+					cluster.Repository, cluster.Commit = c.Args[len(c.Args)-1], strings.TrimSpace(read("/srv/git/gitops.git/refs/heads/main"))
+				}
 			}
 		}
 		return starts(ctx, c)
@@ -266,6 +318,34 @@ ok       capt on the temporary cluster
 ok       capi-bootstrap-kubeadm on the temporary cluster
 ok       capi-control-plane-kubeadm on the temporary cluster
 ok       tinkerbell on the temporary cluster
+missing  the description of the management cluster: it is not there
+made     the description of the management cluster
+missing  the API of the management cluster: it doesn't answer yet: management-0 is being switched on
+made     the API of the management cluster
+missing  the network of the management cluster: it is not there
+made     the network of the management cluster
+missing  Flux on the management cluster: helm-controller is not there
+made     Flux on the management cluster
+missing  the site's repository on the management cluster: it is not there
+made     the site's repository on the management cluster
+ok       site on the management cluster
+ok       capi-bootstrap-kubeadm on the management cluster
+ok       capi-control-plane-kubeadm on the management cluster
+ok       capt on the management cluster
+ok       cilium on the management cluster
+ok       flux-system on the management cluster
+ok       monitoring on the management cluster
+ok       tinkerbell on the management cluster
+missing  the machines of the management cluster: management-0 is not there: management-0 has its system, and sets itself up. What it says is in FOLDER/machines/management-0/console.log
+made     the machines of the management cluster
+missing  the pause before the hand-over: the temporary cluster still looks after the management cluster
+made     the pause before the hand-over
+missing  the copy of what the temporary cluster knows: Namespace cluster-management is not there
+made     the copy of what the temporary cluster knows
+missing  the hand-over to the management cluster: it is still paused
+made     the hand-over to the management cluster
+missing  the end of the temporary cluster: it is still there
+made     the end of the temporary cluster
 `
 	if stdout != want {
 		t.Errorf("got\n%s\nwant\n%s", stdout, want)
@@ -299,18 +379,45 @@ ok       tinkerbell on the temporary cluster
 	if got, err := gateway.In(t.Context(), remotetest.Behind, "ip address add 192.0.2.41/24 dev card; curl --silent --fail http://192.0.2.1:8088/ktistes-ubuntu2604-k8s1.38-amd64-"+version+".raw.gz | sha256sum"); err != nil || !strings.HasPrefix(got, node.SHA256) {
 		t.Errorf("they get %s, %v, and not %s", got, err, node.SHA256)
 	}
-	// The temporary cluster has addresses of its own, and may read the repository.
-	has := func(object, namespace, output, want string) {
+	// The temporary cluster has addresses of its own. Both may read the repository.
+	has := func(cluster *clustertest.Live, object, namespace, output, want string) {
 		t.Helper()
 		if got := cluster.Do("get", object, "--namespace="+namespace, "--output="+output); !strings.Contains(got, want) {
 			t.Errorf("%s has\n%s\nwant\n%s", object, got, want)
 		}
 	}
-	has("configmap/cilium-config", "kube-system", "jsonpath={.data.values}", `"k8sServiceHost":"192.0.2.254","k8sServicePort":6443,`)
-	has("kustomization/tinkerbell", "flux-system", "jsonpath={.spec.postBuild.substitute}",
+	has(temporary, "configmap/cilium-config", "kube-system", "jsonpath={.data.values}", `"k8sServiceHost":"192.0.2.254","k8sServicePort":6443,`)
+	has(management, "configmap/cilium-config", "kube-system", "jsonpath={.data.values}", `"boot":"192.0.2.45","card":"enp1s0","pods":`)
+	has(temporary, "kustomization/tinkerbell", "flux-system", "jsonpath={.spec.postBuild.substitute}",
 		`{"SITE_MANAGEMENT_ADDRESS_BOOT":"192.0.2.253","SITE_MANAGEMENT_ADDRESS_BOOT_SOURCE":"192.0.2.252","SITE_MANAGEMENT_ADDRESS_FILES":"192.0.2.251"}`)
-	has("gitrepository/gitops", "flux-system", "jsonpath={.spec.url}", "ssh://git@192.0.2.1/srv/git/gitops.git")
-	has("secret/git-auth", "flux-system", "go-template={{range .data}}{{base64decode .}}{{end}}", key("management").Private+"192.0.2.1 "+key("gateway").Public)
+	if got := management.Do("get", "kustomization/tinkerbell", "--namespace=flux-system", "--output=jsonpath={.spec.postBuild.substitute}"); got != "" {
+		t.Errorf("Tinkerbell has the addresses %s", got)
+	}
+	for _, cluster := range []*clustertest.Live{temporary, management} {
+		has(cluster, "gitrepository/gitops", "flux-system", "jsonpath={.spec.url}", "ssh://git@192.0.2.1/srv/git/gitops.git")
+		has(cluster, "secret/git-auth", "flux-system", "go-template={{range .data}}{{base64decode .}}{{end}}", key("management").Private+"192.0.2.1 "+key("gateway").Public)
+	}
+
+	// The management cluster is made of the machines on the host, and now it knows that itself.
+	const about = "cluster-management"
+	has(temporary, "cluster.cluster.x-k8s.io/management", about, "jsonpath={.spec.paused}", "true")
+	if got := management.Do("get", "cluster.cluster.x-k8s.io/management", "--namespace="+about, "--output=jsonpath={.spec.paused}"); got != "" {
+		t.Errorf("it is paused: %s", got)
+	}
+	has(management, "secret/management-ca", about, "go-template={{index .data \"tls.crt\" | base64decode}}", strings.TrimSpace(string(keys.Certificate)))
+	for _, part := range []string{"http://192.0.2.1:8088/ktistes-ubuntu2604-k8s1.38-amd64-" + version + ".raw.gz", node.SHA256} {
+		has(management, "tinkerbellmachinetemplates", about, "json", part)
+	}
+	machine := w.Virsh.Ask(t, "dumpxml", "management-0")
+	if card := management.Do("get", "hardware/management-0", "--namespace="+about, "--output=jsonpath={.spec.interfaces[0].dhcp.mac}"); card == "" || !strings.Contains(machine, "<mac address='"+card+"'/>") {
+		t.Errorf("Tinkerbell waits for %s, and not for\n%s", card, machine)
+	}
+	if !strings.Contains(machine, "opt/io.github.jwillson.nautikon/encryption") {
+		t.Errorf("it doesn't get its key from the host:\n%s", machine)
+	}
+	if _, err := os.Stat(filepath.Join(w.Site.Host.Images, "temporary", "cluster.yaml")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the temporary cluster is still there: %v", err)
+	}
 
 	// Whoever is allowed to can switch on just the machine that nautikon has made.
 	control, err := settings.Read[power.Config](filepath.Join(w.Site.Host.Images, "power", "config.yaml"))
@@ -322,7 +429,7 @@ ok       tinkerbell on the temporary cluster
 	}
 
 	stdout, stderr, code = applyTo(t, w, app, folder)
-	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 39 {
+	if code != 0 || strings.Contains(stdout, "missing") || strings.Count(stdout, "ok  ") != 43 {
 		t.Errorf("the second time: %s\n%s", stdout, stderr)
 	}
 
