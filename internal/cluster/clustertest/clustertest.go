@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/run"
@@ -117,9 +119,8 @@ func serve(t *testing.T, dir string, port int, options []string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ports := freePorts(t, 3)
-	ports[2] = cmp.Or(port, ports[2])
-	url := fmt.Sprintf("https://127.0.0.1:%d", ports[2])
+	port = cmp.Or(port, reserve(t))
+	url := fmt.Sprintf("https://127.0.0.1:%d", port)
 	files := map[string]string{
 		"accounts.key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
 		"tokens.csv":   "token,admin,admin,system:masters\n",
@@ -137,17 +138,17 @@ current-context: test
 		}
 	}
 	s := &Server{URL: url, Kubeconfig: path("kubeconfig"), Kubectl: hosttest.Program(t, host.Kubectl), t: t}
-	etcd := fmt.Sprintf("http://127.0.0.1:%d", ports[0])
-	s.start(program("etcd"), "--data-dir="+path("data"), "--unsafe-no-fsync", "--log-level=error",
-		"--listen-client-urls="+etcd, "--advertise-client-urls="+etcd, fmt.Sprintf("--listen-peer-urls=http://127.0.0.1:%d", ports[1]))
+	etcd := fmt.Sprintf("http://127.0.0.1:%d", reserve(t))
+	s.start(program("etcd"), "--data-dir="+path("data"), "--unsafe-no-fsync", "--log-level=error", "--socket-reuse-port",
+		"--listen-client-urls="+etcd, "--advertise-client-urls="+etcd, fmt.Sprintf("--listen-peer-urls=http://127.0.0.1:%d", reserve(t)))
 	s.start(append([]string{
-		program("kube-apiserver"), "--etcd-servers=" + etcd, "--bind-address=127.0.0.1", fmt.Sprintf("--secure-port=%d", ports[2]),
+		program("kube-apiserver"), "--etcd-servers=" + etcd, "--bind-address=127.0.0.1", fmt.Sprintf("--secure-port=%d", port), "--permit-port-sharing",
 		"--cert-dir=" + path("certs"), "--service-cluster-ip-range=203.0.113.0/24", "--token-auth-file=" + path("tokens.csv"), "--authorization-mode=RBAC",
 		"--service-account-issuer=https://kubernetes.default.svc", "--service-account-key-file=" + path("accounts.key"), "--service-account-signing-key-file=" + path("accounts.key"),
 		"--disable-admission-plugins=ServiceAccount", "--allow-privileged",
 	}, options...)...)
 	for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
-		connection, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", ports[2]))
+		connection, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
 			if err = connection.Close(); err == nil {
 				_, err = s.Try("", "get", "--raw=/readyz")
@@ -208,6 +209,34 @@ func (s *Server) start(args ...string) {
 			s.t.Errorf("%s ended before the test: %v", filepath.Base(args[0]), err)
 		}
 	})
+}
+
+// reserve returns a port that nobody else gets until the test ends, apart from programs of the
+// same user that share it. Nobody listens there yet, so such a program gets every connection.
+func reserve(t *testing.T) int {
+	t.Helper()
+	socket, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := unix.Close(socket); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := errors.Join(share(socket), unix.Bind(socket, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})); err != nil {
+		t.Fatal(err)
+	}
+	address, err := unix.Getsockname(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return address.(*unix.SockaddrInet4).Port //nolint:forcetypeassert // it is one for IPv4
+}
+
+// share lets others have the same port. Each of them has to want that.
+func share(socket int) error {
+	return unix.SetsockoptInt(socket, unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
 }
 
 // freePorts returns ports that nobody has.
