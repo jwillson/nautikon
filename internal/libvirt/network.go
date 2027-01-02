@@ -14,10 +14,11 @@ import (
 
 // Network is a virtual network of libvirt.
 type Network struct {
-	Name    string
-	Running bool
-	Host    netip.Prefix // the host's IPv4 address in it, and its size; invalid if it has none
-	Bare    bool         // libvirt offers nothing in it: no addresses, no names and no way out
+	Name      string
+	Running   bool
+	Autostart bool         // it starts with the host
+	Host      netip.Prefix // the host's IPv4 address in it, and its size; invalid if it has none
+	Bare      bool         // libvirt offers nothing in it: no addresses, no names and no way out
 }
 
 // Networks returns all virtual networks of the host.
@@ -27,6 +28,10 @@ func (h Host) Networks(ctx context.Context) ([]Network, error) {
 		return nil, err
 	}
 	running, err := h.virsh(ctx, nil, "net-list", "--uuid")
+	if err != nil {
+		return nil, err
+	}
+	autostart, err := h.virsh(ctx, nil, "net-list", "--all", "--autostart", "--uuid")
 	if err != nil {
 		return nil, err
 	}
@@ -53,9 +58,10 @@ func (h Host) Networks(ctx context.Context) ([]Network, error) {
 			return nil, fmt.Errorf("the definition of the network %s: %w", id, err)
 		}
 		n := Network{
-			Name:    definition.Name,
-			Running: slices.Contains(strings.Fields(running), id),
-			Bare:    definition.Forward == nil && definition.DNS.Enable == "no",
+			Name:      definition.Name,
+			Running:   slices.Contains(strings.Fields(running), id),
+			Autostart: slices.Contains(strings.Fields(autostart), id),
+			Bare:      definition.Forward == nil && definition.DNS.Enable == "no",
 		}
 		for _, ip := range definition.IPs {
 			if ip.DHCP != nil {
@@ -87,7 +93,7 @@ func (h Host) CreateNetwork(ctx context.Context, name string, host netip.Prefix)
 	if _, err := h.virsh(ctx, text, "net-define", "--validate", "/dev/stdin"); err != nil {
 		return err
 	}
-	_, err = h.virsh(ctx, nil, "net-autostart", name)
+	err = h.AutostartNetwork(ctx, name)
 	if err == nil {
 		err = h.StartNetwork(ctx, name)
 	}
@@ -97,6 +103,12 @@ func (h Host) CreateNetwork(ctx context.Context, name string, host netip.Prefix)
 		return errors.Join(err, undo)
 	}
 	return nil
+}
+
+// AutostartNetwork makes a network start with the host from now on.
+func (h Host) AutostartNetwork(ctx context.Context, name string) error {
+	_, err := h.virsh(ctx, nil, "net-autostart", name)
+	return err
 }
 
 // StartNetwork starts a network until the host stops.

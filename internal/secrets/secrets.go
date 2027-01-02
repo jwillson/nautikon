@@ -254,13 +254,20 @@ func encrypt(ctx context.Context, name string, s secret, recipient string) ([]by
 	return out.Bytes(), checkEncrypted(name, out.Bytes())
 }
 
+// has says what is wrong with a folder that has to hold the secrets of the site.
+func has(dir, site string) error {
+	isNew, err := open(dir, site)
+	if err == nil && isNew {
+		return fmt.Errorf("%s has no secrets yet: make them with nautikon secrets", dir)
+	}
+	return err
+}
+
 // Read returns the files for the site's git repository, which everybody who
 // reads the repository will see.
 func Read(dir, site string) (map[string][]byte, error) {
-	if isNew, err := open(dir, site); err != nil {
+	if err := has(dir, site); err != nil {
 		return nil, err
-	} else if isNew {
-		return nil, fmt.Errorf("%s has no secrets yet: make them with nautikon secrets", dir)
 	}
 	files := map[string][]byte{}
 	err := filepath.WalkDir(filepath.Join(dir, "site"), func(path string, d fs.DirEntry, err error) error {

@@ -266,6 +266,10 @@ func TestAnotherMachineAtTheAddressGetsNothing(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "another machine than example-gateway answers at "+m.Address.Addr().String()) {
 		t.Errorf("got %v", err)
 	}
+	// Waiting wouldn't help.
+	if _, ok := errors.AsType[*remote.OtherMachineError](err); !ok {
+		t.Errorf("it looks like any other error: %#v", err)
+	}
 	if len(s.commands) > 0 {
 		t.Errorf("it got %q", s.commands)
 	}
@@ -274,8 +278,27 @@ func TestAnotherMachineAtTheAddressGetsNothing(t *testing.T) {
 func TestAMachineThatDoesNotLetNautikonIn(t *testing.T) {
 	_, m := start(t)
 	m.Login = newKey(t)
-	if _, err := m.Run(t.Context(), "true", nil); err == nil || !strings.Contains(err.Error(), "example-gateway doesn't let nautikon in") {
+	_, err := m.Run(t.Context(), "true", nil)
+	if err == nil || !strings.Contains(err.Error(), "example-gateway doesn't let nautikon in") {
 		t.Errorf("got %v", err)
+	}
+	if _, ok := errors.AsType[*remote.OtherMachineError](err); ok {
+		t.Errorf("it looks like another machine: %v", err)
+	}
+}
+
+func TestAnotherWayToAMachine(t *testing.T) {
+	_, m := start(t)
+	address := m.Address.String()
+	m.Address = netip.MustParseAddrPort("192.0.2.1:22")
+	m.Dial = func(ctx context.Context, network, to string) (net.Conn, error) {
+		if network != "tcp" || to != "192.0.2.1:22" {
+			t.Errorf("it calls %s %s", network, to)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	if got, err := m.Run(t.Context(), "echo here", nil); err != nil || got != "here\n" {
+		t.Errorf("got %q, %v", got, err)
 	}
 }
 

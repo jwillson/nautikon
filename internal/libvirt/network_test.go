@@ -70,15 +70,20 @@ func TestCreateNetwork(t *testing.T) {
 	if err := h.CreateNetwork(t.Context(), "a & b", prefix); err != nil {
 		t.Fatal(err)
 	}
-	want := []libvirt.Network{{Name: "a & b", Running: true, Host: prefix, Bare: true}}
+	want := []libvirt.Network{{Name: "a & b", Running: true, Autostart: true, Host: prefix, Bare: true}}
 	if got := networks(t, h); !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 	if call := virsh.Calls[0]; !strings.Contains(call, "net-define") || !strings.Contains(call, "--validate") {
 		t.Errorf("virsh got %q", call)
 	}
-	if info := virsh.Ask(t, "net-info", "a & b"); !strings.Contains(info, "Autostart:      yes") {
-		t.Errorf("the network is gone after the host restarts:\n%s", info)
+	virsh.Ask(t, "net-autostart", "--disable", "a & b")
+	want[0].Autostart = false
+	if got := networks(t, h); !reflect.DeepEqual(got, want) {
+		t.Errorf("after somebody changed it: got  %+v\nwant %+v", got, want)
+	}
+	if err := h.AutostartNetwork(t.Context(), "a & b"); err != nil || !networks(t, h)[0].Autostart {
+		t.Errorf("the network is gone after the host restarts, %v", err)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,8 +31,8 @@ import (
 // build runs steps, and returns what they say.
 func (w *world) build(list func(*host.Host) []steps.Step) (string, error) {
 	w.t.Helper()
-	h, _ := host.Examine(w.t.Context(), w.system(), w.site)
-	w.virsh.Calls = nil
+	h, _ := host.Examine(w.t.Context(), w.System(), w.Site)
+	w.Virsh.Calls = nil
 	var out strings.Builder
 	err := steps.Run(w.t.Context(), &out, list(h))
 	return out.String(), err
@@ -40,7 +41,7 @@ func (w *world) build(list func(*host.Host) []steps.Step) (string, error) {
 // changes returns the commands so far that change something.
 func (w *world) changes() string {
 	var all []string
-	for _, call := range w.virsh.Calls {
+	for _, call := range w.Virsh.Calls {
 		switch command, _, _ := strings.Cut(call, " "); command {
 		case "list", "dumpxml", "net-list", "net-dumpxml":
 		default:
@@ -68,7 +69,7 @@ func TestTheMachinesNetwork(t *testing.T) {
 	w := newWorld(t)
 	got, err := w.build(network)
 	w.want(got, err, "missing  the network example: it is not there\n", "made     the network example, in ")
-	w.want(w.virsh.Ask(t, "net-dumpxml", "example"), nil, "address='192.0.2.2'", "prefix='24'", "<dns enable='no'/>")
+	w.want(w.Virsh.Ask(t, "net-dumpxml", "example"), nil, "address='192.0.2.2'", "prefix='24'", "<dns enable='no'/>")
 
 	got, err = w.build(network)
 	w.want(got, err, "ok       the network example\n")
@@ -76,7 +77,7 @@ func TestTheMachinesNetwork(t *testing.T) {
 		t.Errorf("it changed something: %s", w.changes())
 	}
 
-	w.virsh.Ask(t, "net-destroy", "example")
+	w.Virsh.Ask(t, "net-destroy", "example")
 	got, err = w.build(network)
 	w.want(got, err, "missing  the network example: it is off\n", "made ")
 	if w.changes() != "net-start" {
@@ -90,7 +91,7 @@ func TestTheNetworkOfSomebodyElse(t *testing.T) {
 	if err := os.WriteFile(other, []byte("<network><name>example</name><forward mode='nat'/><ip address='198.51.100.1' prefix='24'/></network>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w.virsh.Ask(t, "net-define", other)
+	w.Virsh.Ask(t, "net-define", other)
 	if got, err := w.build(network); err == nil || !strings.Contains(err.Error(), "another network called example") || w.changes() != "" {
 		t.Errorf("got %s, %v, changes %s", got, err, w.changes())
 	}
@@ -122,11 +123,11 @@ func TestDownload(t *testing.T) {
 	download := func(h *host.Host) []steps.Step { return []steps.Step{h.Download(image)} }
 	got, err := w.build(download)
 	w.want(got, err, "missing  Ubuntu: it is not there\n", "made     Ubuntu, in ")
-	files := list(t, w.site.Host.Images)
+	files := list(t, w.Site.Host.Images)
 	if len(files) != 1 || !strings.Contains(files[0], image.SHA256) {
 		t.Fatalf("the folder has %q", files)
 	}
-	path := filepath.Join(w.site.Host.Images, files[0])
+	path := filepath.Join(w.Site.Host.Images, files[0])
 	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, content) {
 		t.Errorf("got %d bytes, %v", len(data), err)
 	}
@@ -136,6 +137,34 @@ func TestDownload(t *testing.T) {
 	}
 	if got, err = w.build(download); err != nil || got != "ok       Ubuntu\n" || *asked != 1 {
 		t.Errorf("the second time: got %s, %v, asked %d times", got, err, *asked)
+	}
+}
+
+// A run that was killed can leave half a file.
+func TestHalfAFile(t *testing.T) {
+	w := newWorld(t)
+	content := []byte("Ubuntu")
+	image, _ := server(t, content, func(a http.ResponseWriter, _ *http.Request) {
+		if _, err := a.Write(content); err != nil {
+			t.Error(err)
+		}
+	})
+	w.qemuImg("--version")
+	for name, mode := range map[string]os.FileMode{
+		"base/" + image.SHA256 + ".qcow2.part": 0o444, "machines/example-gateway/seed.iso.part": 0o600,
+		"machines/example-gateway/system.qcow2.part": 0o644, "machines/example-gateway/data.qcow2.part": 0o644,
+	} {
+		path := filepath.Join(w.Site.Host.Images, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte("half"), mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := w.build(func(h *host.Host) []steps.Step { return []steps.Step{h.Download(image)} })
+	w.want(got, err, "made ")
+	got, err = w.gateway(w.image())
+	w.want(got, err, "made ")
+	if files := list(t, w.Site.Host.Images); len(files) != 5 || strings.Contains(strings.Join(files, " "), ".part") {
+		t.Errorf("there is %q", files)
 	}
 }
 
@@ -166,7 +195,7 @@ func TestADownloadThatFails(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), image.URL) {
 				t.Errorf("got %v, want %s", err, test.want)
 			}
-			if files := list(t, w.site.Host.Images); len(files) != 0 {
+			if files := list(t, w.Site.Host.Images); len(files) != 0 {
 				t.Errorf("there is %q", files)
 			}
 		})
@@ -176,16 +205,16 @@ func TestADownloadThatFails(t *testing.T) {
 // A server can stop sending without hanging up.
 func TestADownloadThatStops(t *testing.T) {
 	w := newWorld(t)
-	system, client := w.system(), http.Client{}
+	system, client := w.System(), http.Client{}
 	system.Get = func(r *http.Request) (*http.Response, error) { return client.Do(r) }
-	h, _ := host.Examine(t.Context(), system, w.site)
+	h, _ := host.Examine(t.Context(), system, w.Site)
 	for _, test := range []struct {
 		answer string
 		pieces int
 	}{{"", 0}, {"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", 5}} {
 		t.Run(fmt.Sprintf("after %d pieces", test.pieces), func(t *testing.T) { stall(t, h, &client, test.answer, test.pieces) })
 	}
-	if files := list(t, w.site.Host.Images); len(files) != 0 {
+	if files := list(t, w.Site.Host.Images); len(files) != 0 {
 		t.Errorf("there is %q", files)
 	}
 }
@@ -241,7 +270,7 @@ func list(t *testing.T, dir string) []string {
 func (w *world) image() host.Image {
 	w.t.Helper()
 	i := host.Image{Name: "Ubuntu", SHA256: strings.Repeat("ab", 32)}
-	h, _ := host.Examine(w.t.Context(), w.system(), w.site)
+	h, _ := host.Examine(w.t.Context(), w.System(), w.Site)
 	path := h.File(i)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		w.t.Fatal(err)
@@ -269,14 +298,14 @@ var keys = host.Keys{
 
 func (w *world) gateway(i host.Image) (string, error) {
 	return w.build(func(h *host.Host) []steps.Step {
-		return []steps.Step{h.Network(), h.Machine(w.site.ServiceMachines()[0], i, keys)}
+		return []steps.Step{h.Network(), h.Machine(w.Site.ServiceMachines()[0], i, keys)}
 	})
 }
 
 // seed returns the text on the disk from which the gateway sets itself up.
 func (w *world) seed() string {
 	w.t.Helper()
-	disk, err := os.ReadFile(filepath.Join(w.site.Host.Images, "machines", "example-gateway", "seed.iso"))
+	disk, err := os.ReadFile(filepath.Join(w.Site.Host.Images, "machines", "example-gateway", "seed.iso"))
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -291,13 +320,13 @@ func TestTheGatewaysMachine(t *testing.T) {
 	got, err := w.gateway(i)
 	w.want(got, err, "missing  the machine example-gateway: it is not there\n", "made     the machine example-gateway, in ")
 
-	dir := filepath.Join(w.site.Host.Images, "machines", "example-gateway")
-	definition := w.virsh.Ask(t, "dumpxml", "example-gateway")
+	dir := filepath.Join(w.Site.Host.Images, "machines", "example-gateway")
+	definition := w.Virsh.Ask(t, "dumpxml", "example-gateway")
 	w.want(definition, nil,
 		"<vcpu placement='static'>2</vcpu>", "<memory unit='KiB'>2097152</memory>",
 		"<source file='"+dir+"/system.qcow2'/>", "<serial>data</serial>", "<source file='"+dir+"/data.qcow2'/>", "<source file='"+dir+"/seed.iso'/>",
 		"<source dev='enp1s0' mode='bridge'/>", "<source network='example'/>")
-	w.want(w.virsh.Ask(t, "dominfo", "example-gateway"), nil, "State:          running", "Autostart:      enable")
+	w.want(w.Virsh.Ask(t, "dominfo", "example-gateway"), nil, "State:          running", "Autostart:      enable")
 
 	for name, want := range map[string]struct {
 		size int64
@@ -343,11 +372,11 @@ func TestAMachineThatIsOff(t *testing.T) {
 	if _, err := w.gateway(i); err != nil {
 		t.Fatal(err)
 	}
-	w.virsh.Ask(t, "destroy", "example-gateway")
-	files := list(t, w.site.Host.Images)
+	w.Virsh.Ask(t, "destroy", "example-gateway")
+	files := list(t, w.Site.Host.Images)
 	got, err := w.gateway(i)
 	w.want(got, err, "missing  the machine example-gateway: it is off\n")
-	if w.changes() != "start" || strings.Join(files, " ") != strings.Join(list(t, w.site.Host.Images), " ") {
+	if w.changes() != "start" || strings.Join(files, " ") != strings.Join(list(t, w.Site.Host.Images), " ") {
 		t.Errorf("it did more than start it: %s", w.changes())
 	}
 }
@@ -360,10 +389,10 @@ func TestTheDataOutlivesTheMachine(t *testing.T) {
 	if _, err := w.gateway(i); err != nil {
 		t.Fatal(err)
 	}
-	first := w.virsh.Ask(t, "dumpxml", "--inactive", "example-gateway")
-	w.virsh.Ask(t, "destroy", "example-gateway")
-	w.virsh.Ask(t, "undefine", "example-gateway")
-	dir := filepath.Join(w.site.Host.Images, "machines", "example-gateway")
+	first := w.Virsh.Ask(t, "dumpxml", "--inactive", "example-gateway")
+	w.Virsh.Ask(t, "destroy", "example-gateway")
+	w.Virsh.Ask(t, "undefine", "example-gateway")
+	dir := filepath.Join(w.Site.Host.Images, "machines", "example-gateway")
 	data, system := filepath.Join(dir, "data.qcow2"), filepath.Join(dir, "system.qcow2")
 	w.qemuImg("resize", "-q", data, "+1G")
 	w.qemuImg("resize", "-q", system, "+1G")
@@ -373,7 +402,7 @@ func TestTheDataOutlivesTheMachine(t *testing.T) {
 	w.want(w.qemuImg("info", data), nil, "virtual size: 41 GiB")
 	w.want(w.qemuImg("info", system), nil, "virtual size: 20 GiB")
 	// It is the same machine for everybody: DHCP gives it the same address again.
-	if again := w.virsh.Ask(t, "dumpxml", "--inactive", "example-gateway"); again != first {
+	if again := w.Virsh.Ask(t, "dumpxml", "--inactive", "example-gateway"); again != first {
 		t.Errorf("first it was\n%s\nand then\n%s", first, again)
 	}
 }
@@ -385,7 +414,7 @@ func TestTheMachineOfSomebodyElse(t *testing.T) {
 	if err := os.WriteFile(path, []byte(machine("example-gateway", "/srv/other.qcow2")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w.virsh.Ask(t, "define", path)
+	w.Virsh.Ask(t, "define", path)
 	_, err := w.gateway(i)
 	if err == nil || !strings.Contains(err.Error(), "another virtual machine is called example-gateway") || strings.Contains(w.changes(), "start") && !strings.HasSuffix(w.changes(), "net-start") {
 		t.Errorf("got %v, changes %s", err, w.changes())
@@ -397,11 +426,11 @@ func TestEachHostHasItsOwnNetworkCards(t *testing.T) {
 	seen := map[string]bool{}
 	for _, id := range []string{"0123456789abcdef0123456789abcdef\n", "fedcba9876543210fedcba9876543210\n"} {
 		w := newWorld(t)
-		w.file("etc/machine-id", id)
+		w.File("etc/machine-id", id)
 		if _, err := w.gateway(w.image()); err != nil {
 			t.Fatal(err)
 		}
-		definition := w.virsh.Ask(t, "dumpxml", "example-gateway")
+		definition := w.Virsh.Ask(t, "dumpxml", "example-gateway")
 		if strings.Contains(definition, strings.TrimSpace(id)) {
 			t.Error("the definition shows the host's id")
 		}
@@ -433,14 +462,14 @@ func TestWhereTheCardsLead(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			w := newWorld(t)
-			w.edit(test.old, test.new)
+			w.Edit(test.old, test.new)
 			for _, name := range test.files {
-				w.file(name, "1\n")
+				w.File(name, "1\n")
 			}
 			if _, err := w.gateway(w.image()); err != nil {
 				t.Fatal(err)
 			}
-			definition := w.virsh.Ask(t, "dumpxml", "example-gateway")
+			definition := w.Virsh.Ask(t, "dumpxml", "example-gateway")
 			w.want(definition, nil, test.want...)
 			if test.not != "" && strings.Contains(definition, test.not) {
 				t.Errorf("there is %q in\n%s", test.not, definition)
@@ -467,14 +496,14 @@ func TestDNSServers(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			w := newWorld(t)
 			if test.old != "" {
-				w.edit(test.old, test.new)
+				w.Edit(test.old, test.new)
 			}
-			w.file("etc/resolv.conf", test.resolv)
-			delete(w.files, "run/systemd/resolve/resolv.conf")
+			w.File("etc/resolv.conf", test.resolv)
+			delete(w.Files, "run/systemd/resolve/resolv.conf")
 			if test.resolved != "" {
-				w.file("run/systemd/resolve/resolv.conf", test.resolved)
+				w.File("run/systemd/resolve/resolv.conf", test.resolved)
 			}
-			h, _ := host.Examine(t.Context(), w.system(), w.site)
+			h, _ := host.Examine(t.Context(), w.System(), w.Site)
 			var got []string
 			for _, a := range h.DNS() {
 				got = append(got, a.String())
@@ -487,5 +516,87 @@ func TestDNSServers(t *testing.T) {
 				t.Errorf("doctor says %v", missing)
 			}
 		})
+	}
+}
+
+// end is what a run panics with that is killed. Nothing after that place runs any more.
+type end struct{}
+
+// until does what gateway does, but the run is killed before its n-th command. It says
+// whether the run got that far.
+func (w *world) until(n int, i host.Image) (killed bool) {
+	w.t.Helper()
+	h, _ := host.Examine(w.t.Context(), w.System(), w.Site)
+	w.Before = func() {
+		if n--; n < 0 {
+			panic(end{})
+		}
+	}
+	defer func() {
+		w.Before = func() {}
+		if r := recover(); r != nil {
+			if r != (end{}) {
+				panic(r)
+			}
+			killed = true
+		}
+	}()
+	if err := steps.Run(w.t.Context(), io.Discard, []steps.Step{h.Network(), h.Machine(w.Site.ServiceMachines()[0], i, keys)}); err != nil {
+		w.t.Fatal(err)
+	}
+	return false
+}
+
+// state is everything that a run leaves on the host.
+func (w *world) state() string {
+	w.t.Helper()
+	text := w.Virsh.Ask(w.t, "net-dumpxml", "example") + w.Virsh.Ask(w.t, "net-info", "example") +
+		w.Virsh.Ask(w.t, "dumpxml", "--inactive", "example-gateway") + w.Virsh.Ask(w.t, "dominfo", "example-gateway") +
+		strings.Join(list(w.t, w.Site.Host.Images), "\n")
+	text = strings.ReplaceAll(text, w.Site.Host.Images, "FOLDER")
+	return regexp.MustCompile(`(?m)^.*(<uuid>|UUID:|CPU time).*\n|<mac address='52:54:00:[0-9a-f:]+'/>`).ReplaceAllString(text, "")
+}
+
+// The power can go at any time. The next run finishes what the last one began.
+func TestARunThatIsKilledAnywhere(t *testing.T) {
+	whole := newWorld(t)
+	if whole.until(1000, whole.image()) {
+		t.Fatal("a run needs more than 1000 commands")
+	}
+	want := whole.state()
+	for n := 0; ; n++ {
+		w := newWorld(t)
+		i := w.image()
+		killed := w.until(n, i)
+		if _, err := w.gateway(i); err != nil {
+			t.Errorf("killed before command %d: %v", n, err)
+		} else if got := w.state(); got != want {
+			t.Errorf("killed before command %d: got\n%s\nwant\n%s", n, got, want)
+		}
+		if !killed {
+			t.Logf("killed before each of %d commands", n)
+			return
+		}
+	}
+}
+
+func TestOneRunAtATime(t *testing.T) {
+	w := newWorld(t)
+	h, _ := host.Examine(t.Context(), w.System(), w.Site)
+	unlock, err := h.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Lock(); err == nil || !strings.Contains(err.Error(), "another nautikon is building example") {
+		t.Errorf("got %v", err)
+	}
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if unlock, err = h.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := unlock(); err != nil {
+		t.Error(err)
 	}
 }

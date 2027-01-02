@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jwillson/nautikon/internal/libvirt"
@@ -46,16 +47,44 @@ func (h *Host) Network() steps.Step {
 				return "it is not there", nil
 			case !n.Running:
 				return "it is off", nil
+			case !n.Autostart:
+				return "it doesn't start with the host", nil
 			}
 			return "", nil
 		},
 		Make: func(ctx context.Context) error {
-			if own() != nil {
+			n := own()
+			if n == nil {
+				return h.libvirt.CreateNetwork(ctx, name, netip.PrefixFrom(h.site.Host.Address.Addr, h.site.Network.Machines.Bits()))
+			}
+			if !n.Autostart {
+				if err := h.libvirt.AutostartNetwork(ctx, name); err != nil {
+					return err
+				}
+			}
+			if !n.Running {
 				return h.libvirt.StartNetwork(ctx, name)
 			}
-			return h.libvirt.CreateNetwork(ctx, name, netip.PrefixFrom(h.site.Host.Address.Addr, h.site.Network.Machines.Bits()))
+			return nil
 		},
 	}
+}
+
+// Lock makes sure that no other nautikon builds the same site at the same time. It holds
+// until this program ends, however that happens, or until unlock.
+func (h *Host) Lock() (unlock func() error, err error) {
+	folder, err := os.Open(h.site.Host.Images)
+	if err != nil {
+		return nil, err
+	}
+	err = syscall.Flock(int(folder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		err = fmt.Errorf("another nautikon is building %s at this moment", h.site.Name)
+	}
+	if err != nil {
+		return nil, errors.Join(err, folder.Close())
+	}
+	return folder.Close, nil
 }
 
 // Image is a disk with a system on it, which everybody can download. nautikon knows it
@@ -152,32 +181,45 @@ type Keys struct {
 
 // Machine is the step that makes a machine for some of the site's services.
 func (h *Host) Machine(m site.Machine, i Image, k Keys) steps.Step {
-	uuid := ""
+	var own libvirt.Machine
 	return steps.Step{
 		Name: "the machine " + m.Name,
 		Missing: func(ctx context.Context) (string, error) {
 			if err := cmp.Or(h.look(ctx), h.names()); err != nil {
 				return "", err
 			}
+			own = libvirt.Machine{}
 			for _, found := range h.machines {
 				if found.Name == m.Name {
-					uuid = found.UUID
-					if !found.Running {
-						return "it is off", nil
-					}
-					return "", nil
+					own = found
 				}
 			}
-			return "it is not there", nil
+			switch {
+			case own.UUID == "":
+				return "it is not there", nil
+			case !own.Running:
+				return "it is off", nil
+			case !own.Autostart:
+				return "it doesn't start with the host", nil
+			}
+			return "", nil
 		},
 		Make: func(ctx context.Context) error {
-			if uuid == "" {
-				uuid = h.uuid(m.Name)
-				if err := h.define(ctx, m, i, k, uuid); err != nil {
+			if own.UUID == "" {
+				own.UUID = h.uuid(m.Name)
+				if err := h.define(ctx, m, i, k, own.UUID); err != nil {
 					return err
 				}
 			}
-			return h.libvirt.Start(ctx, uuid)
+			if !own.Autostart {
+				if err := h.libvirt.Autostart(ctx, own.UUID); err != nil {
+					return err
+				}
+			}
+			if !own.Running {
+				return h.libvirt.Start(ctx, own.UUID)
+			}
+			return nil
 		},
 	}
 }

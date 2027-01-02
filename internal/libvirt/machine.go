@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,12 +17,18 @@ type Machine struct {
 	UUID    string
 	Running bool
 	Disks   []string // the host's files and devices that are its disks
+
+	Autostart bool // it starts with the host
 }
 
 // Machines returns all virtual machines of the host. A machine that is not
 // among them does not exist. No other answer means that, and no error does.
 func (h Host) Machines(ctx context.Context) ([]Machine, error) {
 	uuids, err := h.virsh(ctx, nil, "list", "--all", "--uuid")
+	if err != nil {
+		return nil, err
+	}
+	autostart, err := h.virsh(ctx, nil, "list", "--all", "--autostart", "--uuid")
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +51,7 @@ func (h Host) Machines(ctx context.Context) ([]Machine, error) {
 		if err := xml.Unmarshal([]byte(text), &domain); err != nil {
 			return nil, fmt.Errorf("the definition of the machine %s: %w", uuid, err)
 		}
-		m := Machine{Name: domain.Name, UUID: uuid, Running: domain.ID != ""}
+		m := Machine{Name: domain.Name, UUID: uuid, Running: domain.ID != "", Autostart: slices.Contains(strings.Fields(autostart), uuid)}
 		for _, disk := range domain.Disks {
 			if source := cmp.Or(disk.Source.File, disk.Source.Device); source != "" {
 				m.Disks = append(m.Disks, source)
@@ -82,17 +89,14 @@ type Card struct {
 	Direct  string // a network card of the host, which both then use
 }
 
-// Define adds a machine, which is then off, and will start with the host. libvirt
-// refuses a name that another machine has.
+// Define adds a machine, which is then off. libvirt refuses a name that another
+// machine has.
 func (h Host) Define(ctx context.Context, s Spec) error {
 	text, err := render(s.xml())
 	if err != nil {
 		return err
 	}
-	if _, err = h.virsh(ctx, text, "define", "--validate", "/dev/stdin"); err != nil {
-		return err
-	}
-	_, err = h.virsh(ctx, nil, "autostart", s.UUID)
+	_, err = h.virsh(ctx, text, "define", "--validate", "/dev/stdin")
 	return err
 }
 
@@ -152,6 +156,12 @@ func (s Spec) xml() element {
 		el("on_crash")("restart"),
 		el("devices")(devices...),
 	)
+}
+
+// Autostart makes a machine start with the host from now on.
+func (h Host) Autostart(ctx context.Context, uuid string) error {
+	_, err := h.virsh(ctx, nil, "autostart", uuid)
+	return err
 }
 
 // Start turns a machine on.

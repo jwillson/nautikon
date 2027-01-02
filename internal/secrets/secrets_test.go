@@ -183,7 +183,7 @@ func TestEachMachineAndClusterHasAnSSHKey(t *testing.T) {
 	dir := made(t)
 	public := map[string]bool{}
 	for _, name := range []string{"login", "gateway", "keeper", "management", "storage", "platform"} {
-		key, err := SSH(dir, name)
+		key, err := SSH(dir, "example", name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,19 +206,29 @@ func TestEachMachineAndClusterHasAnSSHKey(t *testing.T) {
 	}
 }
 
+func TestTheSSHKeysOfAnotherSite(t *testing.T) {
+	if _, err := SSH(made(t), "other", "login"); err == nil || !strings.Contains(err.Error(), "belongs to the site example, not to other") {
+		t.Errorf("got %v", err)
+	}
+	if _, err := SSH(filepath.Join(t.TempDir(), "none"), "example", "login"); err == nil || !strings.Contains(err.Error(), "make them with nautikon secrets") {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestAnSSHKeyThatIsNone(t *testing.T) {
 	dir := made(t)
 	path := filepath.Join(dir, "keys", "login.ssh")
 	if err := os.WriteFile(path, []byte("hunter2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SSH(dir, "login"); err == nil || !strings.Contains(err.Error(), path+" doesn't hold an ssh key") || strings.Contains(err.Error(), "hunter2") {
+	if _, err := SSH(dir, "example", "login"); err == nil || !strings.Contains(err.Error(), path+" doesn't hold an ssh key") || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("got %v", err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SSH(dir, "login"); !errors.Is(err, fs.ErrNotExist) {
+	// The folder can be older than this kind of key.
+	if _, err := SSH(dir, "example", "login"); !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "nautikon secrets makes what is missing") {
 		t.Errorf("got %v", err)
 	}
 }

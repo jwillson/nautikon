@@ -26,6 +26,20 @@ type Machine struct {
 	Login    ssh.Signer    // the key with which this user logs in
 	HostKey  ssh.PublicKey // by which the machine proves who it is
 	Patience time.Duration // how long it may take to answer. 0 means 10 seconds.
+	Dial     Dial          // connects to it. nil means over the network.
+}
+
+// Dial is the type of net.Dialer's DialContext.
+type Dial func(ctx context.Context, network, address string) (net.Conn, error)
+
+// OtherMachineError says that whoever answers can't prove to be the machine.
+type OtherMachineError struct {
+	Name    string
+	Address netip.Addr
+}
+
+func (e *OtherMachineError) Error() string {
+	return fmt.Sprintf("another machine than %s answers at %s", e.Name, e.Address)
 }
 
 // Run runs a script as root and returns what it prints. The script ends at its first
@@ -33,7 +47,11 @@ type Machine struct {
 //
 // A script goes on when nautikon ends before it. The next one waits for it.
 func (m Machine) Run(ctx context.Context, script string, stdin io.Reader) (string, error) {
-	conn, err := (&net.Dialer{Timeout: m.patience()}).DialContext(ctx, "tcp", m.Address.String())
+	dial := m.Dial
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: m.patience()}).DialContext
+	}
+	conn, err := dial(ctx, "tcp", m.Address.String())
 	if err != nil {
 		return "", m.failed(ctx, "doesn't answer at "+m.Address.String(), err)
 	}
@@ -100,7 +118,7 @@ func (m Machine) login(ctx context.Context, conn net.Conn) (*ssh.Client, error) 
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if !bytes.Equal(key.Marshal(), m.HostKey.Marshal()) {
 				what = ""
-				return fmt.Errorf("another machine than %s answers at %s", m.Name, m.Address.Addr())
+				return &OtherMachineError{m.Name, m.Address.Addr()}
 			}
 			what = "doesn't let nautikon in"
 			return nil

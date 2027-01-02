@@ -64,8 +64,8 @@ func TestMachines(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []libvirt.Machine{
-		{"other", id1, true, []string{"/srv/a disk.qcow2", "/dev/disk/by-id/of-other"}},
-		{"keeper", id2, false, []string{keeper.Disks[0].File, keeper.Disks[1].File, keeper.Seed}},
+		{Name: "other", UUID: id1, Running: true, Disks: []string{"/srv/a disk.qcow2", "/dev/disk/by-id/of-other"}},
+		{Name: "keeper", UUID: id2, Disks: []string{keeper.Disks[0].File, keeper.Disks[1].File, keeper.Seed}},
 	}
 	if got := machines(t, h); !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
@@ -77,6 +77,14 @@ func TestMachines(t *testing.T) {
 	want[1].Running = true
 	if got := machines(t, h); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the start: got  %+v\nwant %+v", got, want)
+	}
+
+	if err := h.Autostart(t.Context(), id2); err != nil {
+		t.Fatal(err)
+	}
+	want[1].Autostart = true
+	if got := machines(t, h); !reflect.DeepEqual(got, want) {
+		t.Errorf("when it starts with the host: got  %+v\nwant %+v", got, want)
 	}
 }
 
@@ -161,8 +169,9 @@ func TestRemove(t *testing.T) {
 			if after := machines(t, h); !reflect.DeepEqual(after, before[:1]) {
 				t.Errorf("left are %+v, want %+v", after, before[:1])
 			}
-			if last := virsh.Calls[len(virsh.Calls)-3]; !strings.Contains(last, "--nvram") {
-				t.Errorf("virsh got %q, which would leave the firmware's settings behind", last)
+			i := slices.IndexFunc(virsh.Calls, func(call string) bool { return strings.HasPrefix(call, "undefine ") })
+			if i < 0 || !strings.Contains(virsh.Calls[i], "--nvram") {
+				t.Errorf("virsh got %q, which would leave the firmware's settings behind", virsh.Calls)
 			}
 		})
 	}
@@ -188,9 +197,6 @@ func TestWhatAMachineHas(t *testing.T) {
 	// libvirt ignores what it doesn't know, unless it checks the definition.
 	if call := virsh.Calls[0]; !strings.Contains(call, "--validate") {
 		t.Errorf("virsh got %q", call)
-	}
-	if info := virsh.Ask(t, "dominfo", id1); !strings.Contains(info, "Autostart:      enable") {
-		t.Errorf("the machine stays off after the host restarts:\n%s", info)
 	}
 	text := virsh.Ask(t, "dumpxml", id1)
 	for what, part := range map[string]string{

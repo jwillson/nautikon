@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/jwillson/nautikon/internal/libvirt"
+	"github.com/jwillson/nautikon/internal/remote"
 	"github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/site"
 )
@@ -22,12 +23,13 @@ type System struct {
 	Run   run.Func                  // starts other programs
 	Find  func(program string) bool // whether it is installed
 	Get   func(*http.Request) (*http.Response, error)
+	Dial  remote.Dial                      // nil means over the network
 	Files fs.FS                            // from the top folder on
 	Free  func(path string) (int64, error) // bytes, on the disk with this folder
 }
 
 // ThisSystem is the real host.
-var ThisSystem = System{run.Run, run.Find, http.DefaultClient.Do, os.DirFS("/"), free}
+var ThisSystem = System{Run: run.Run, Find: run.Find, Get: http.DefaultClient.Do, Files: os.DirFS("/"), Free: free}
 
 func free(path string) (int64, error) {
 	var s syscall.Statfs_t

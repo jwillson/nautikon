@@ -4,7 +4,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,9 +35,15 @@ type SSHKey struct {
 
 // SSH returns one of the keys that Make made: login, gateway, keeper, or the name of
 // a cluster.
-func SSH(dir, name string) (SSHKey, error) {
+func SSH(dir, site, name string) (SSHKey, error) {
+	if err := has(dir, site); err != nil {
+		return SSHKey{}, err
+	}
 	path := filepath.Join(dir, filepath.FromSlash(sshFile(name)))
 	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return SSHKey{}, fmt.Errorf("%w. nautikon secrets makes what is missing", err)
+	}
 	if err != nil {
 		return SSHKey{}, err
 	}
