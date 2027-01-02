@@ -86,6 +86,20 @@ jobs:
           NAUTIKON_TEST_MACHINES: 'yes'
         run: sg libvirt -c "$(which go) test -v -timeout 25m -run TestRealMachines ./internal/cli"
 
+  cluster:
+    # With a real cluster, its network, and Flux. The runner brings Docker and kind along.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: test
+        env:
+          NAUTIKON_TEST_CLUSTER: 'yes'
+        run: go test -v -timeout 20m -run TestRealCluster ./internal/cluster
+
   vulnerabilities:
     # Known security holes in what the program uses. Weekly, because new ones
     # are found without any change here.
@@ -103,7 +117,7 @@ jobs:
   report:
     # Nobody watches the weekly run, so a failure opens an issue.
     if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    needs: [go, machines, vulnerabilities]
+    needs: [go, machines, cluster, vulnerabilities]
     runs-on: ubuntu-latest
     permissions:
       issues: write

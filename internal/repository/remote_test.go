@@ -50,8 +50,8 @@ func TestARemoteRepository(t *testing.T) {
 	}
 
 	copied := filepath.Join(t.TempDir(), "copy")
-	if err := r.Copy(t.Context(), copied); err != nil {
-		t.Fatal(err)
+	if commit, err := r.Copy(t.Context(), copied); err != nil || commit != git(t, server, "rev-parse", "main") {
+		t.Fatalf("it has the commit %q, %v", commit, err)
 	}
 	if info, err := os.Stat(filepath.Join(copied, "platform/x/run.sh")); err != nil || info.Mode()&0o100 == 0 {
 		t.Errorf("nobody can run it: %v, %v", info, err)
@@ -94,7 +94,7 @@ func TestARemoteRepository(t *testing.T) {
 	if _, err := gone.Empty(t.Context()); err == nil || !strings.Contains(err.Error(), "does not appear to be a git repository") {
 		t.Errorf("got %v", err)
 	}
-	if err := gone.Copy(t.Context(), filepath.Join(t.TempDir(), "copy")); err == nil {
+	if _, err := gone.Copy(t.Context(), filepath.Join(t.TempDir(), "copy")); err == nil {
 		t.Error("it copies what isn't there")
 	}
 }

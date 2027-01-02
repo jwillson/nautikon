@@ -68,8 +68,8 @@ spec: {containers: [{name: a, image: a}]}
 `
 )
 
-// repository returns a folder with what the site's repository has, with some changes.
-func repository(t *testing.T, changes map[string]string) string {
+// siteRepository returns a folder with what the site's repository has, with some changes.
+func siteRepository(t *testing.T, changes map[string]string) string {
 	t.Helper()
 	one := func(name, path, more string) string {
 		return strings.NewReplacer("NAME", name, "PATH", path).Replace(service) + more + "}\n"
@@ -150,7 +150,7 @@ func newWorld(t *testing.T) *world {
 	w := &world{Server: clustertest.New(t), t: t, commit: commit, stuck: map[string]string{}, kinds: "nodes,daemonsets,deployments"}
 	w.c = cluster.Cluster{
 		Name: "the temporary cluster", Kubeconfig: w.Kubeconfig, Kubectl: w.Kubectl, Helm: hosttest.Program(t, host.Helm), Folder: t.TempDir(), Run: w.run,
-		Repository: repository(t, nil), Commit: commit, Of: "management", Services: []string{"installer"},
+		Repository: siteRepository(t, nil), Commit: commit, Of: "management", Services: []string{"installer"},
 		Variables: map[string]string{"SITE_MANAGEMENT_ADDRESS_BOOT": "192.0.2.101"},
 		Network:   map[string]any{"api": map[string]any{"host": "192.0.2.99", "port": 6443}},
 		Key:       "the key\n", HostKey: hostKey,
@@ -481,7 +481,7 @@ func TestTheManagementCluster(t *testing.T) {
 	w := newWorld(t)
 	w.c.Name, w.c.Services, w.c.Variables, w.c.Network = "the management cluster", nil, nil, nil
 	// Everybody may read it.
-	w.c.Repository = repository(t, map[string]string{"clusters/management/seed/gitrepository.yaml": `
+	w.c.Repository = siteRepository(t, map[string]string{"clusters/management/seed/gitrepository.yaml": `
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata: {name: gitops, namespace: flux-system}
@@ -528,7 +528,7 @@ func TestMistakesInTheRepository(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			dir := repository(t, nil)
+			dir := siteRepository(t, nil)
 			path := filepath.Join(dir, filepath.FromSlash(test.file))
 			text, err := os.ReadFile(path)
 			if err != nil || !strings.Contains(string(text), test.old) {

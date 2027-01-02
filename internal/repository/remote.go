@@ -45,9 +45,15 @@ func (r Remote) Fill(ctx context.Context, dir, message, email string) error {
 	return nil
 }
 
-// Copy makes a folder with what is on the branch that the clusters read.
-func (r Remote) Copy(ctx context.Context, to string) error {
-	return r.git(ctx, nil, nil, "clone", "--quiet", "--depth=1", "--branch=main", r.URL, to)
+// Copy makes a folder with the last commit on the branch that the clusters read, and returns
+// which one that is.
+func (r Remote) Copy(ctx context.Context, to string) (commit string, err error) {
+	if err := r.git(ctx, nil, nil, "clone", "--quiet", "--depth=1", "--branch=main", r.URL, to); err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	err = r.git(ctx, nil, &out, "-C", to, "rev-parse", "HEAD")
+	return strings.TrimSpace(out.String()), err
 }
 
 // git runs it without the settings of whoever runs nautikon, and with nothing but the key.

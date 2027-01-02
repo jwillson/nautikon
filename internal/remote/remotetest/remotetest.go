@@ -183,9 +183,9 @@ systemctl restart ssh` + fmt.Sprintf(doors, k.address)
 		t.Fatal(err)
 	}
 	m.Machine = remote.Machine{
-		Name: k.name, Address: forward(t, filepath.Join(dir, "ssh")), User: "nautikon", Login: login, HostKey: host.PublicKey(),
+		Name: k.name, Address: forward(t, local, "unix", filepath.Join(dir, "ssh")), User: "nautikon", Login: login, HostKey: host.PublicKey(),
 	}
-	m.Power = forward(t, filepath.Join(dir, "power"))
+	m.Power = forward(t, local, "unix", filepath.Join(dir, "power"))
 	return m
 }
 
@@ -235,6 +235,13 @@ func (m *Machine) In(ctx context.Context, network, script string) (string, error
 	return podman(ctx, "", append(args, "bash", "-euo", "pipefail", "-c", script)...)
 }
 
+// Door returns an address of this computer that leads to the machine's ssh, for somebody who
+// can't reach 127.0.0.1.
+func (m *Machine) Door(t *testing.T, on netip.Addr) netip.AddrPort {
+	t.Helper()
+	return forward(t, netip.AddrPortFrom(on, 0), "tcp", m.Address.String())
+}
+
 // OnHost is a run.Func that runs a program on the site's host, as root.
 func (m *Machine) OnHost(ctx context.Context, c run.Cmd) error {
 	args := []string{"podman", "exec", "--interactive"}
@@ -245,10 +252,12 @@ func (m *Machine) OnHost(ctx context.Context, c run.Cmd) error {
 	return run.Run(ctx, c)
 }
 
-// forward returns an address that leads to a socket.
-func forward(t *testing.T, socket string) netip.AddrPort {
+var local = netip.MustParseAddrPort("127.0.0.1:0")
+
+// forward returns an address that leads somewhere else.
+func forward(t *testing.T, on netip.AddrPort, network, to string) netip.AddrPort {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", on.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +268,7 @@ func forward(t *testing.T, socket string) netip.AddrPort {
 			if err != nil {
 				return
 			}
-			machine, err := net.Dial("unix", socket)
+			machine, err := net.Dial(network, to)
 			if err != nil {
 				t.Error(err)
 				return

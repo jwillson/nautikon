@@ -215,7 +215,7 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 		if empty, err := own.Empty(t.Context()); err != nil || empty {
 			t.Errorf("whether it is still empty: %t, %v", empty, err)
 		}
-		if err := own.Copy(t.Context(), filepath.Join(dir, "copy")); err != nil {
+		if _, err := own.Copy(t.Context(), filepath.Join(dir, "copy")); err != nil {
 			t.Error(err)
 		}
 		// Somebody else could answer at its address, or the key could be another one.
