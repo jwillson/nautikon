@@ -1,0 +1,17 @@
+# Whatever runs on a machine finds an API server at kubernetes:7443, also when nobody has the cluster's shared address.
+apiVersion: v1
+kind: Pod
+metadata: {name: apiserver-proxy, namespace: kube-system}
+spec:
+  hostNetwork: true
+  priorityClassName: system-node-critical
+  tolerations: [{operator: Exists}]
+  containers:
+  - name: haproxy
+    image: public.ecr.aws/docker/library/haproxy:3.4.11-alpine@sha256:3b41d541392187c5cacf411a92e79e91201c250c1b89a501459a13ea0c042f25
+    args: [-f, /usr/local/etc/haproxy/haproxy.cfg, -db]
+    livenessProbe: {httpGet: {host: 127.0.0.1, port: 10249}, initialDelaySeconds: 3, periodSeconds: 10, failureThreshold: 3}
+    readinessProbe: {httpGet: {host: 127.0.0.1, port: 10249}, initialDelaySeconds: 1, periodSeconds: 5}
+    resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+    volumeMounts: [{name: settings, mountPath: /usr/local/etc/haproxy, readOnly: true}]
+  volumes: [{name: settings, hostPath: {path: /etc/kubernetes/apiserver-proxy, type: Directory}}]

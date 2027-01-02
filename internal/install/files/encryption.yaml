@@ -1,0 +1,7 @@
+apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+- resources: ['*.*']
+  providers:
+  # There is no provider for what isn't encrypted, because nothing was there before.
+  - secretbox: {keys: [{name: first, secret: {{ json .Keys.Encryption }}}]}

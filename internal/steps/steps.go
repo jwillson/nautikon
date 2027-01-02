@@ -4,8 +4,10 @@ package steps
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -23,6 +25,10 @@ type Step struct {
 	// Within is the time in which nothing may be missing any more after Make. 0 means
 	// a minute.
 	Within time.Duration
+
+	// Help says what a person can do if something is still missing then. Empty if the rest
+	// of the message says it.
+	Help string
 
 	// Then returns steps that only this part tells, once it is there. They come before
 	// the next one. nil for none.
@@ -76,7 +82,7 @@ func (s Step) run(ctx context.Context, out io.Writer) error {
 			return err
 		}
 		if time.Since(begin) > limit {
-			return fmt.Errorf("after %s, still: %s", limit, missing)
+			return errors.New(strings.TrimSpace(fmt.Sprintf("after %s, still: %s\n%s", limit, missing, s.Help)))
 		}
 		select {
 		case <-ctx.Done():

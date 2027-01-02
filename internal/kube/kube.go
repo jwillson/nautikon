@@ -19,23 +19,30 @@ type API struct {
 	Run        run.Func // runs it
 }
 
-// Look returns how a step finds out what is missing. While the cluster doesn't answer, that
-// is the answer: it can be starting, or about to change its leader.
+// Objects returns all objects of some kinds in a namespace. While the cluster doesn't answer, it
+// says why instead: the cluster can be starting, or about to change its leader.
+func (a API) Objects(ctx context.Context, namespace, kinds string) (found []any, silent string, err error) {
+	var out bytes.Buffer
+	err = a.Do(ctx, nil, &out, "get", kinds, "--namespace="+namespace, "--output=json", "--show-managed-fields")
+	if exit, ok := errors.AsType[*run.ExitError](err); ok {
+		return nil, exit.Message, nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	var list any
+	err = json.Unmarshal(out.Bytes(), &list)
+	return List(list, "items"), "", err
+}
+
+// Look returns how a step finds out what is missing in a cluster.
 func (a API) Look(namespace, kinds string, missing func([]any) string) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		var out bytes.Buffer
-		err := a.Do(ctx, nil, &out, "get", kinds, "--namespace="+namespace, "--output=json")
-		if exit, ok := errors.AsType[*run.ExitError](err); ok {
-			return exit.Message, nil
+		found, silent, err := a.Objects(ctx, namespace, kinds)
+		if err != nil || silent != "" {
+			return silent, err
 		}
-		if err != nil {
-			return "", err
-		}
-		var found any
-		if err := json.Unmarshal(out.Bytes(), &found); err != nil {
-			return "", err
-		}
-		return missing(List(found, "items")), nil
+		return missing(found), nil
 	}
 }
 

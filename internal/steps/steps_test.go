@@ -67,9 +67,10 @@ func TestAPartThatNeverComes(t *testing.T) {
 		never, after := &part{takes: 10 * time.Hour}, &part{}
 		first := never.step("the gateway")
 		first.Within = 5 * time.Minute
+		first.Help = "Look behind it."
 		begin := time.Now()
 		got, err := run(t, first, after.step("the keeper"))
-		if err == nil || err.Error() != "the gateway: after 5m0s, still: it is not there" {
+		if err == nil || err.Error() != "the gateway: after 5m0s, still: it is not there\nLook behind it." {
 			t.Errorf("got %v", err)
 		}
 		if took := time.Since(begin); took < 5*time.Minute || took > 6*time.Minute {

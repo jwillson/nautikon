@@ -121,8 +121,14 @@ type Live struct {
 // NewLive starts one.
 func NewLive(t *testing.T) *Live {
 	t.Helper()
-	l := &Live{Server: New(t), Stuck: map[string]string{}, kinds: "nodes,daemonsets,deployments"}
-	node := map[string]any{"apiVersion": "v1", "kind": "Node", "metadata": map[string]any{"name": "temporary"}}
+	return New(t).Live("temporary")
+}
+
+// Live gives a server a machine with this name.
+func (s *Server) Live(machine string) *Live {
+	s.t.Helper()
+	l := &Live{Server: s, Stuck: map[string]string{}, kinds: "nodes,daemonsets,deployments"}
+	node := map[string]any{"apiVersion": "v1", "kind": "Node", "metadata": map[string]any{"name": machine}}
 	l.Apply("kubelet", node)
 	node["status"] = status{"conditions": conditions("False", "there is no network")}
 	l.Reports(node)

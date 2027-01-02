@@ -3,15 +3,22 @@
 package clustertest
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
+	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +28,7 @@ import (
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/run"
+	"github.com/jwillson/nautikon/internal/secrets"
 )
 
 // The project controller-runtime publishes these for tests like this one.
@@ -31,14 +39,51 @@ const (
 
 // Server is the API server of a cluster.
 type Server struct {
+	URL        string
 	Kubeconfig string // the path of the file that lets somebody in
 	Kubectl    string // the path of the program
 
-	t *testing.T
+	t      *testing.T
+	client *http.Client
 }
 
-// New starts an API server, which ends with the test.
-func New(t *testing.T) *Server {
+// New starts an API server, which ends with the test. It can get options beside its own.
+func New(t *testing.T, options ...string) *Server {
+	t.Helper()
+	return serve(t, t.TempDir(), options)
+}
+
+// NewWith starts one that belongs to a CA, like that of a real cluster. Whoever has a certificate
+// of it gets in.
+func NewWith(t *testing.T, keys secrets.Cluster) *Server {
+	t.Helper()
+	ca, err := tls.X509KeyPair(keys.Certificate, keys.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	its := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "kube-apiserver"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	certificate, err := x509.CreateCertificate(rand.Reader, its, ca.Leaf, key.Public(), ca.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The API server takes what it finds there.
+	dir := Folder(t, map[string]string{
+		"certs/ca.crt":        string(keys.Certificate),
+		"certs/apiserver.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate})) + string(keys.Certificate),
+		"certs/apiserver.key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
+	})
+	return serve(t, dir, []string{"--client-ca-file=" + filepath.Join(dir, "certs/ca.crt")})
+}
+
+// serve starts the server, with all that it keeps in a folder.
+func serve(t *testing.T, dir string, options []string) *Server {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("it starts an API server")
@@ -46,37 +91,39 @@ func New(t *testing.T) *Server {
 	program := func(name string) string {
 		return hosttest.Program(t, host.Download{Name: name, URL: envtest, SHA256: envtestSHA256, Program: name})
 	}
-	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ports := freePorts(t, 3)
+	url := fmt.Sprintf("https://127.0.0.1:%d", ports[2])
 	files := map[string]string{
 		"accounts.key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
 		"tokens.csv":   "token,admin,admin,system:masters\n",
 		"kubeconfig": fmt.Sprintf(`apiVersion: v1
 kind: Config
-clusters: [{name: test, cluster: {server: 'https://127.0.0.1:%d', certificate-authority: %s}}]
+clusters: [{name: test, cluster: {server: '%s', certificate-authority: %s}}]
 users: [{name: admin, user: {token: token}}]
 contexts: [{name: test, context: {cluster: test, user: admin}}]
 current-context: test
-`, ports[2], path("certs/apiserver.crt")),
+`, url, path("certs/apiserver.crt")),
 	}
 	for name, text := range files {
 		if err := os.WriteFile(path(name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	s := &Server{Kubeconfig: path("kubeconfig"), Kubectl: hosttest.Program(t, host.Kubectl), t: t}
+	s := &Server{URL: url, Kubeconfig: path("kubeconfig"), Kubectl: hosttest.Program(t, host.Kubectl), t: t}
 	etcd := fmt.Sprintf("http://127.0.0.1:%d", ports[0])
 	s.start(program("etcd"), "--data-dir="+path("data"), "--unsafe-no-fsync", "--log-level=error",
 		"--listen-client-urls="+etcd, "--advertise-client-urls="+etcd, fmt.Sprintf("--listen-peer-urls=http://127.0.0.1:%d", ports[1]))
-	s.start(program("kube-apiserver"), "--etcd-servers="+etcd, "--bind-address=127.0.0.1", fmt.Sprintf("--secure-port=%d", ports[2]),
-		"--cert-dir="+path("certs"), "--service-cluster-ip-range=203.0.113.0/24", "--token-auth-file="+path("tokens.csv"), "--authorization-mode=RBAC",
-		"--service-account-issuer=https://kubernetes.default.svc", "--service-account-key-file="+path("accounts.key"), "--service-account-signing-key-file="+path("accounts.key"),
-		"--disable-admission-plugins=ServiceAccount", "--allow-privileged")
+	s.start(append([]string{
+		program("kube-apiserver"), "--etcd-servers=" + etcd, "--bind-address=127.0.0.1", fmt.Sprintf("--secure-port=%d", ports[2]),
+		"--cert-dir=" + path("certs"), "--service-cluster-ip-range=203.0.113.0/24", "--token-auth-file=" + path("tokens.csv"), "--authorization-mode=RBAC",
+		"--service-account-issuer=https://kubernetes.default.svc", "--service-account-key-file=" + path("accounts.key"), "--service-account-signing-key-file=" + path("accounts.key"),
+		"--disable-admission-plugins=ServiceAccount", "--allow-privileged",
+	}, options...)...)
 	for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
 		connection, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", ports[2]))
 		if err == nil {
@@ -85,12 +132,46 @@ current-context: test
 			}
 		}
 		if err == nil {
+			s.trust(path("certs/apiserver.crt"))
 			return s
 		}
 		if time.Now().After(end) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// trust lets the test itself ask the server, which has this certificate.
+func (s *Server) trust(file string) {
+	s.t.Helper()
+	certificate, err := os.ReadFile(file)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	known := x509.NewCertPool()
+	if !known.AppendCertsFromPEM(certificate) {
+		s.t.Fatalf("%s has no certificate", file)
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: known, MinVersion: tls.VersionTLS13}}
+	s.client = &http.Client{Transport: transport}
+	s.t.Cleanup(transport.CloseIdleConnections)
+}
+
+// Keeps says whether a text is somewhere on the disk of the server's store.
+func (s *Server) Keeps(text string) (found bool) {
+	s.t.Helper()
+	err := filepath.WalkDir(filepath.Join(filepath.Dir(s.Kubeconfig), "data"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		found = found || bytes.Contains(data, []byte(text)) || bytes.Contains(data, []byte(base64.StdEncoding.EncodeToString([]byte(text))))
+		return err
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return found
 }
 
 // start starts a program that goes on until the test ends.
