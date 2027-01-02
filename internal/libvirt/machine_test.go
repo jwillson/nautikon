@@ -3,6 +3,7 @@ package libvirt_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -100,6 +101,23 @@ func TestMachines(t *testing.T) {
 	if got := machines(t, h); !reflect.DeepEqual(got, want) {
 		t.Errorf("when it goes on: got  %+v\nwant %+v", got, want)
 	}
+}
+
+func TestWhatRuns(t *testing.T) {
+	virsh := virttest.New(t, machine("a", id1, "/srv/a"), machine("b", id2, "/srv/b"))
+	h := libvirt.Host{Run: virsh.Run}
+	want := func(want map[string]bool) {
+		t.Helper()
+		if got, err := h.Running(t.Context()); err != nil || !maps.Equal(got, want) {
+			t.Errorf("got %v, %v, want %v", got, err, want)
+		}
+	}
+	want(map[string]bool{id1: true, id2: true})
+	virsh.Ask(t, "suspend", id1) // it is on, and stands still
+	if err := h.Shutdown(t.Context(), id2); err != nil {
+		t.Fatal(err)
+	}
+	want(map[string]bool{id1: true, id2: false})
 }
 
 func TestAHostWithoutMachines(t *testing.T) {
@@ -245,6 +263,44 @@ func TestWhatAMachineHas(t *testing.T) {
 	for _, part := range []string{"<tpm", "<video", "<graphics", "cdrom"} {
 		if strings.Contains(text, part) {
 			t.Errorf("the machine has %s", part)
+		}
+	}
+}
+
+// Tinkerbell installs such a machine.
+func TestAMachineThatStartsFromTheNetwork(t *testing.T) {
+	virsh := virttest.New(t)
+	h := libvirt.Host{Run: virsh.Run}
+	node := libvirt.Spec{
+		Name: "platform-0", UUID: id1, CPUs: 2, Memory: 4, Netboot: true, Log: `/srv/<a> & 'b' "c"/console.log`,
+		Disks: []libvirt.Disk{{File: "/srv/system.qcow2", Serial: "system"}}, Cards: []libvirt.Card{{MAC: "52:54:00:00:00:01", Network: "default"}},
+	}
+	if err := h.Define(t.Context(), node); err != nil {
+		t.Fatal(err)
+	}
+	text := virsh.Ask(t, "dumpxml", id1)
+	for what, part := range map[string]string{
+		"the network before its disk, which is empty at first": "<boot dev='network'/>\n    <boot dev='hd'/>",
+		"firmware that starts programs without a signature":    "<feature enabled='no' name='secure-boot'/>",
+		"no wait for a server with IPv6":                       "<entry name='opt/org.tianocore/IPv6PXESupport'>n</entry>",
+		"a file with what it says":                             "<log file='/srv/&lt;a&gt; &amp; &apos;b&apos; &quot;c&quot;/console.log' append='on'/>",
+		"a console for virsh console":                          "<console type='pty'",
+		"its disk":                                             "<target dev='vda' bus='virtio'/>\n      <serial>system</serial>",
+	} {
+		if !strings.Contains(text, part) {
+			t.Errorf("the machine doesn't have %s: no %s in\n%s", what, part, text)
+		}
+	}
+	if n := strings.Count(text, "<disk "); n != 1 {
+		t.Errorf("it has %d disks:\n%s", n, text)
+	}
+	if err := h.Define(t.Context(), spec("keeper", id2)); err != nil {
+		t.Fatal(err)
+	}
+	text = virsh.Ask(t, "dumpxml", id2)
+	for _, part := range []string{"<boot dev='network'", "secure-boot", "fwcfg", "<log "} {
+		if strings.Contains(text, part) {
+			t.Errorf("the keeper, which starts from its disk, has %s", part)
 		}
 	}
 }

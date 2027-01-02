@@ -30,6 +30,9 @@ type Libvirt struct {
 	// libvirt doesn't say.
 	QEMU string
 
+	// Broken is why libvirt refuses to change any machine. Empty if all is well.
+	Broken string
+
 	t              *testing.T
 	mu             sync.Mutex
 	stdin          io.Writer
@@ -107,6 +110,9 @@ func (l *Libvirt) Run(ctx context.Context, c run.Cmd) error {
 		}
 		_, err := io.WriteString(out(c), `<capabilities><host><secmodel><model>apparmor</model><doi>0</doi></secmodel>`+label+`</host></capabilities>`)
 		return err
+	}
+	if l.Broken != "" && slices.Contains([]string{"start", "destroy", "shutdown"}, args[0]) {
+		return &run.ExitError{Code: 1, Message: "virsh: exit status 1\nerror: " + l.Broken}
 	}
 	// The test driver keeps no firmware settings and refuses to delete any.
 	args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--nvram" })

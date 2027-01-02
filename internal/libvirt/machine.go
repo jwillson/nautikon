@@ -70,6 +70,23 @@ func (h Host) Machines(ctx context.Context) ([]Machine, error) {
 	return machines, nil
 }
 
+// Running says for each virtual machine of the host, by its UUID, whether it is on.
+func (h Host) Running(ctx context.Context) (map[string]bool, error) {
+	all, err := h.virsh(ctx, nil, "list", "--all", "--uuid")
+	if err != nil {
+		return nil, err
+	}
+	on, err := h.virsh(ctx, nil, "list", "--uuid")
+	if err != nil {
+		return nil, err
+	}
+	running := map[string]bool{}
+	for _, uuid := range strings.Fields(all) {
+		running[uuid] = slices.Contains(strings.Fields(on), uuid)
+	}
+	return running, nil
+}
+
 // Spec is a machine that nautikon makes.
 type Spec struct {
 	Name   string
@@ -77,8 +94,13 @@ type Spec struct {
 	CPUs   int
 	Memory int    // GiB
 	Disks  []Disk // the machine starts from the first one
-	Seed   string // the path of the disk with the files for the first boot
+	Seed   string // the path of a disk with the files for the first boot, if it needs one
 	Cards  []Card
+
+	// Netboot makes it ask the network first, and start from its disk if nobody has
+	// something for it. Tinkerbell installs a machine that way.
+	Netboot bool
+	Log     string // the path of a file that gets what the machine says on its console
 }
 
 // Disk is a disk of a machine.
@@ -109,7 +131,8 @@ func (h Host) Define(ctx context.Context, s Spec) error {
 }
 
 // xml describes the machine. libvirt picks the firmware for UEFI, with Secure Boot
-// if the host has one.
+// if the host has one, unless the machine starts from the network: what Tinkerbell sends
+// has no signature.
 func (s Spec) xml() element {
 	devices := []any{}
 	letter := 'a'
@@ -129,7 +152,9 @@ func (s Spec) xml() element {
 		add(d.File, "qcow2", more...)
 	}
 	// Not a CD: UEFI reads one while it starts, and that can take very long.
-	add(s.Seed, "raw", el("readonly")())
+	if s.Seed != "" {
+		add(s.Seed, "raw", el("readonly")())
+	}
 	for _, c := range s.Cards {
 		kind, source := "network", el("source", "network", c.Network)()
 		switch {
@@ -140,20 +165,29 @@ func (s Spec) xml() element {
 		}
 		devices = append(devices, el("interface", "type", kind)(el("mac", "address", c.MAC)(), source, el("model", "type", "virtio")()))
 	}
+	console := el("console", "type", "pty")() // for virsh console
+	if s.Log != "" {
+		console = el("serial", "type", "pty")(el("log", "file", s.Log, "append", "on")()) // libvirt makes the same console of it
+	}
+	start := []any{el("type", "arch", "x86_64", "machine", "q35")("hvm")}
+	var settings []any
+	if s.Netboot {
+		start = append(start, el("firmware")(el("feature", "enabled", "no", "name", "secure-boot")()), el("boot", "dev", "network")())
+		// UEFI would look for a server with IPv6 too, and wait for it each time.
+		settings = append(settings, el("sysinfo", "type", "fwcfg")(el("entry", "name", "opt/org.tianocore/IPv6PXESupport")("n")))
+	}
+	start = append(start, el("boot", "dev", "hd")())
 	devices = append(devices,
-		el("console", "type", "pty")(), // for virsh console
+		console,
 		el("channel", "type", "unix")(el("target", "type", "virtio", "name", "org.qemu.guest_agent.0")()),
 		el("rng", "model", "virtio")(el("backend", "model", "random")("/dev/urandom")),
 	)
-	return el("domain", "type", "kvm")(
+	return el("domain", "type", "kvm")(append(settings,
 		el("name")(s.Name),
 		el("uuid")(s.UUID),
 		el("memory", "unit", "GiB")(strconv.Itoa(s.Memory)),
 		el("vcpu")(strconv.Itoa(s.CPUs)),
-		el("os", "firmware", "efi")(
-			el("type", "arch", "x86_64", "machine", "q35")("hvm"),
-			el("boot", "dev", "hd")(),
-		),
+		el("os", "firmware", "efi")(start...),
 		el("features")(el("acpi")(), el("apic")()),
 		el("cpu", "mode", "host-passthrough")(),
 		el("clock", "offset", "utc")(
@@ -163,7 +197,7 @@ func (s Spec) xml() element {
 		),
 		el("on_crash")("restart"),
 		el("devices")(devices...),
-	)
+	)...)
 }
 
 // Autostart makes a machine start with the host from now on.
@@ -181,6 +215,12 @@ func (h Host) Start(ctx context.Context, uuid string) error {
 // Resume lets a paused machine go on.
 func (h Host) Resume(ctx context.Context, uuid string) error {
 	_, err := h.virsh(ctx, nil, "resume", uuid)
+	return err
+}
+
+// Shutdown asks a machine to turn itself off.
+func (h Host) Shutdown(ctx context.Context, uuid string) error {
+	_, err := h.virsh(ctx, nil, "shutdown", uuid)
 	return err
 }
 
