@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -28,7 +27,7 @@ import (
 func made(t *testing.T) string {
 	t.Helper()
 	if err := run.Run(t.Context(), run.Cmd{Args: []string{"sops", "--version"}}); errors.Is(err, run.ErrNotFound) {
-		if os.Getenv("CI") != "" && runtime.GOOS == "linux" {
+		if os.Getenv("CI") != "" {
 			t.Fatal(err)
 		}
 		t.Skip("there is no sops here")
@@ -162,9 +161,6 @@ func TestOnlyTheOwnerCanReadTheFolder(t *testing.T) {
 	dir := made(t)
 	if got := content(t, dir)[".gitignore"]; !strings.HasSuffix(got, "\n*\n") {
 		t.Errorf(".gitignore is %q", got)
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no such modes")
 	}
 	for name, want := range map[string]fs.FileMode{"": 0o700, "keys/storage.agekey": 0o600, "keys/platform.agekey": 0o600} {
 		info, err := os.Stat(filepath.Join(dir, name))

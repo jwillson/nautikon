@@ -58,35 +58,11 @@ jobs:
           sudo install "$RUNNER_TEMP/sops" /usr/local/bin/sops
       - name: test
         run: go test -race ./...
-      - name: build for every platform
+      - name: the program builds, and knows its commit
         run: |
-          for platform in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
-            echo "$platform"
-            CGO_ENABLED=0 GOOS=${platform%/*} GOARCH=${platform#*/} \
-              go build -trimpath -o "$RUNNER_TEMP/$platform/" ./cmd/nautikon
-          done
-      - name: the program knows its commit
-        run: |
-          "$RUNNER_TEMP/linux/amd64/nautikon" version | tee version.txt
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/" ./cmd/nautikon
+          "$RUNNER_TEMP/nautikon" version | tee version.txt
           grep -F "(commit $(git rev-parse --short=12 HEAD))" version.txt
-
-  other-systems:
-    # Weekly, because these machines cost more for a private repository.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    needs: go
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - run: go test ./...
-      - run: go build ./cmd/nautikon
-      - run: ./nautikon version
 
   vulnerabilities:
     # Known security holes in what the program uses. Weekly, because new ones
@@ -105,7 +81,7 @@ jobs:
   report:
     # Nobody watches the weekly run, so a failure opens an issue.
     if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    needs: [go, other-systems, vulnerabilities]
+    needs: [go, vulnerabilities]
     runs-on: ubuntu-latest
     permissions:
       issues: write

@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -133,7 +132,7 @@ func open(dir, site string) (isNew bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+	if info.Mode().Perm()&0o077 != 0 {
 		return false, fmt.Errorf("others can read %s: chmod 700 %[1]s", dir)
 	}
 	if len(entries) == 0 {

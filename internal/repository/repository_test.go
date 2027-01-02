@@ -6,7 +6,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -321,9 +320,6 @@ func TestAFolderThatIsNoRelease(t *testing.T) {
 }
 
 func TestALinkIsRefused(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows lets only administrators make links")
-	}
 	from := release(t, nil)
 	if err := os.Symlink("/etc/passwd", filepath.Join(from, "platform", "link")); err != nil {
 		t.Fatal(err)
@@ -339,9 +335,6 @@ func TestALinkIsRefused(t *testing.T) {
 }
 
 func TestAScriptStaysExecutable(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no such mode")
-	}
 	from := release(t, map[string]string{"platform/gate.sh": "#!/bin/sh\n", "platform/a.yaml": "a: 1\n"})
 	if err := os.Chmod(filepath.Join(from, "platform", "gate.sh"), 0o700); err != nil {
 		t.Fatal(err)
