@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/jwillson/nautikon/internal/cli"
+	"github.com/jwillson/nautikon/internal/host"
 )
 
 func main() {
@@ -17,6 +18,6 @@ func main() {
 	context.AfterFunc(ctx, stop)
 
 	info, _ := debug.ReadBuildInfo() // nil if there is none
-	app := cli.App{Stdout: os.Stdout, Stderr: os.Stderr, BuildInfo: info}
+	app := cli.App{Stdout: os.Stdout, Stderr: os.Stderr, BuildInfo: info, Host: host.ThisSystem, Program: "/proc/self/exe"}
 	os.Exit(app.Run(ctx, os.Args[1:]))
 }

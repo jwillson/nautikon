@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -217,7 +216,7 @@ func read(root *os.Root, name string) (f file, there bool, err error) {
 	}
 	data, err := root.ReadFile(path)
 	// Windows doesn't know which files can be run.
-	return file{string(data), runtime.GOOS != "windows" && info.Mode()&0o100 != 0}, true, err
+	return file{string(data), info.Mode()&0o100 != 0}, true, err
 }
 
 func replace(root *os.Root, name string, f file) error {

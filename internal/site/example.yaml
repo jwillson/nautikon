@@ -6,6 +6,8 @@
 name: example
 zone: k8s.example.org  # the site's DNS hands this zone to nautikon
 kubernetes: v1.38.0
+# optional: the image from which the clusters' machines start, a .qcow2 that ktistes has built, with its .raw.gz, .sha256
+# and .manifest beside it. Without it, nautikon has ktistes build one. For example: image: /var/lib/nautikon/node.qcow2
 
 # Who may log in to the machines.
 admin:
@@ -13,9 +15,8 @@ admin:
   ssh_keys:
     - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICeOTAUHd09ihGvavRve0oOCLmaOjApzeP89v7etgMOJ admin@example.org
 
-# The Linux host that runs all the virtual machines.
+# The Linux host that runs all the virtual machines. nautikon runs on it too.
 host:
-  ssh: admin@host.example.org
   address: 192.0.2.2  # its own address on the machines' network
   images: /var/lib/nautikon  # the folder for the machines' own disks
   rdma_interface: enp4s0  # optional: a network card that the machines share for storage, with SR-IOV
@@ -27,17 +28,24 @@ network:
     network: 198.51.100.0/24
     pods: {first: 198.51.100.160, last: 198.51.100.191}  # for pods that use it. Machines stay outside
     fixed: 198.51.100.192/29  # optional: for pods that always have the same address
-  # The network the host is on today. Without router and gateway, its DHCP decides.
+  # The network the host is on today. Without router and gateway, its DHCP decides. The machines get to the internet
+  # through it, but to no private network outside. optional:
+  #   interface: enp1s0        # the card or bridge that leads there, if the host itself uses another one
+  #   dns: [203.0.113.53]      # the DNS servers there, if the host itself asks other ones
+  #   allow: [203.0.113.0/28]  # private networks that the machines may reach all the same
   uplink: {network: 203.0.113.0/24, router: 203.0.113.1, gateway: 203.0.113.37}
 
 # What has to run before the first cluster. nautikon makes two machines for it.
 services:
   gateway: 192.0.2.1  # router, dhcp, dns, time, git, images and watchdog, which notices when alerts stop
   keeper: 192.0.2.12  # unseal and alerts. Their topics start with the site's name, or with an optional alerts_prefix
+  # optional: an address outside that the watchdog calls every minute. Whoever is there tells you when the calls stop,
+  # because the whole host is off. For example: heartbeat: https://heartbeat.example.org/name
   # What the site has already, by name. nautikon then leaves it out. For example:
   #   existing:
   #     dns: 192.0.2.53
   #     git: ssh://git@git.example.org/platform.git
+  #   git_host_key: ssh-ed25519 AAAA…  # by which that git server proves who it is
 
 # The clusters, in the order in which they are built. None of the networks may
 # overlap. Every disk says what happens to the data on it: erase or keep.

@@ -1,0 +1,21 @@
+# The cluster's network. nautikon installs it, and Flux takes it over.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata: {name: cilium, namespace: flux-system}
+spec: {type: oci, interval: 1h, url: 'oci://quay.io/cilium/charts'}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: cilium, namespace: kube-system}
+spec:
+  interval: 1h
+  chart: {spec: {chart: cilium, version: 1.20.5, sourceRef: {kind: HelmRepository, name: cilium, namespace: flux-system}}}
+  values:
+    envoy: {enabled: false}
+    hubble: {enabled: false}
+    ipam: {operator: {clusterPoolIPv4PodCIDRList: ['${SITE_MANAGEMENT_PODS}']}}
+    # Every machine has a way to the API servers under this name.
+    k8sServiceHost: kubernetes
+    k8sServicePort: 7443
+    kubeProxyReplacement: true
+    operator: {replicas: 1}

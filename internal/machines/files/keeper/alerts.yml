@@ -1,0 +1,28 @@
+# Written by nautikon from the site file and the site's secrets. Change those instead.
+base-url: https://{{.Keeper.Name}}.{{.Zone}}
+listen-http: {{.Site.Services.Keeper}}:2586 # for the clusters
+listen-https: :443 # for people
+cert-file: /run/credentials/nautikon-alerts.service/keeper.pem
+key-file: /run/credentials/nautikon-alerts.service/keeper.pem
+
+# A phone that was off over a weekend still gets them.
+cache-file: /var/lib/nautikon-alerts/cache.db
+cache-duration: 72h
+
+auth-file: /var/lib/nautikon-alerts/accounts.db
+auth-default-access: deny-all
+auth-users:
+  - "admin:{{.Accounts.Admin.Hash}}:user"
+  - "platform:{{.Accounts.Platform.Hash}}:user"
+  - "watchdog:{{.Accounts.Watchdog.Hash}}:user"
+auth-tokens:
+  - "platform:{{.Accounts.Platform.Token}}:platform"
+  - "watchdog:{{.Accounts.Watchdog.Token}}:watchdog"
+auth-access:
+  - "admin:{{.AlertsPrefix}}-*:ro"
+  - "platform:{{.AlertsPrefix}}-*:wo"
+  - "watchdog:{{.AlertsPrefix}}-*:wo"
+enable-login: true
+require-login: true
+
+template-dir: /etc/nautikon/alerts

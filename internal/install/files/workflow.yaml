@@ -1,0 +1,22 @@
+# What Tinkerbell does on a machine. It fills in the rest for each one.
+version: "0.1"
+name: install
+global_timeout: 3600
+tasks:
+- name: install
+  worker: "{{ .device_1 }}"
+  volumes: [/dev:/dev]
+  actions:
+  - name: install
+    image: public.ecr.aws/docker/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    timeout: 1800
+    command: [sh, -c, [[ script "install.sh" ]]]
+    environment:
+      IMAGE: [[ json .Image.URL ]]
+      SHA256: [[ json .Image.SHA256 ]]
+      USER_DATA: {{ toJson .hardware.spec.userData }}
+      META_DATA: '{"instance-id": "{{ .hardware.metadata.name }}", "local-hostname": "{{ .hardware.metadata.name }}"}'
+      {{- $card := (index .hardware.spec.interfaces 0).dhcp }}
+      NETWORK: '{"version": 2, "ethernets": {"enp1s0": {"match": {"macaddress": "{{ $card.mac }}"}, "set-name": "enp1s0",
+        "addresses": ["{{ $card.ip.address }}/[[ .Site.Network.Machines.Bits ]]"], "routes": [{"to": "default", "via": "{{ $card.ip.gateway }}"}],
+        "nameservers": {"addresses": {{ toJson $card.name_servers }}}}}}'

@@ -33,11 +33,14 @@ func TestInitWritesAFileThatCheckAccepts(t *testing.T) {
 	if code != 0 {
 		t.Fatal(stderr)
 	}
-	const want = `example is in order: 3 clusters with 11 machines. Nothing was changed.
+	const want = `example is in order: 3 clusters with 11 machines, and 2 with services for them. Nothing was changed.
 
-The machines' own disks can grow to 500 GiB together, in /var/lib/nautikon of host.example.org.
+The machines' own disks can grow to 580 GiB together, in /var/lib/nautikon.
 
-Building it would ERASE these disks of host.example.org:
+A temporary cluster installs the first one. Until it is gone, it has the highest addresses that belong to nobody:
+  192.0.2.254, 192.0.2.253, 192.0.2.252, 192.0.2.251
+
+Building it would ERASE these disks of the host:
   /dev/disk/by-id/ata-EXAMPLE_OBJECT     for storage-object-0
   /dev/disk/by-id/ata-EXAMPLE_OBJECT_1   for storage-object-1
   /dev/disk/by-id/ata-EXAMPLE_OBJECT_2   for storage-object-2
@@ -84,7 +87,7 @@ func TestCheckSaysWhenNoDiskIsErased(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdout, stderr, _ := run(t, "check", "--site", path)
-	if !strings.Contains(stdout, "Building it would erase no disk of host.example.org.\n") {
+	if !strings.Contains(stdout, "Building it would erase no disk of the host.\n") {
 		t.Errorf("got\n%s%s", stdout, stderr)
 	}
 }
@@ -95,7 +98,7 @@ func TestRenderWritesTheRepository(t *testing.T) {
 	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform", "node-image"} {
 		if err := os.MkdirAll(filepath.Join(release, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +118,7 @@ func TestRenderSaysWhatIsStillMissing(t *testing.T) {
 	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform/a"} {
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform/a", "node-image"} {
 		if err := os.MkdirAll(filepath.Join(release, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -146,10 +149,15 @@ func TestRenderWithTheWrongSecrets(t *testing.T) {
 	}
 }
 
-func TestSecretsSaysWhatItMade(t *testing.T) {
+func needsSops(t *testing.T) {
+	t.Helper()
 	if err := program.Run(t.Context(), program.Cmd{Args: []string{"sops", "--version"}}); errors.Is(err, program.ErrNotFound) {
 		t.Skip("there is no sops here") // the tests of the package secrets make sure that CI has it
 	}
+}
+
+func TestSecretsSaysWhatItMade(t *testing.T) {
+	needsSops(t)
 	dir := t.TempDir()
 	path, to := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "secrets")
 	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
@@ -157,8 +165,30 @@ func TestSecretsSaysWhatItMade(t *testing.T) {
 	}
 	stdout, stderr, code := run(t, "secrets", "--site", path, "--to", to)
 	want := "Made in " + to + `:
+  keys/alerts.yaml
+  keys/gateway.ssh
+  keys/images.pem
+  keys/keeper-ca.pem
+  keys/keeper.ssh
+  keys/login.ssh
+  keys/management-ca.pem
+  keys/management-encryption
+  keys/management.ssh
+  keys/platform-ca.pem
+  keys/platform-encryption
   keys/platform.agekey
+  keys/platform.ssh
+  keys/power-ca.pem
+  keys/power-password
+  keys/storage-ca.pem
+  keys/storage-encryption
   keys/storage.agekey
+  keys/storage.ssh
+  keys/unsealer.yaml
+  site/management/bmc-ca.crt
+  site/platform/site-cosign.pub
+  site/platform/unsealer-ca.crt
+  site/platform/unsealer-token.sops.yaml
   site/storage/consumers.sops.yaml
   site/storage/rustfs-root.sops.yaml
   site/storage/san-ca.crt
@@ -181,7 +211,7 @@ func TestUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for release, text := range map[string]string{"old": "a: 1\n", "new": "a: 2\nb: ../../site/storage/san-ca.crt\n"} {
-		for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
+		for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform", "node-image"} {
 			if err := os.MkdirAll(filepath.Join(dir, release, name), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -193,7 +223,7 @@ func TestUpdate(t *testing.T) {
 	if _, stderr, code := run(t, "render", "--site", path, "--release", filepath.Join(dir, "old"), "--to", repository); code != 0 {
 		t.Fatal(stderr)
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "test"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "commit", "-qm", "test"}} {
 		if err := program.Run(t.Context(), program.Cmd{Args: append([]string{"git", "-C", repository}, args...)}); err != nil {
 			t.Fatal(err)
 		}
@@ -213,6 +243,25 @@ These files are still missing, and what reads them can't start:
 `
 	if code != 0 || stdout != want {
 		t.Errorf("code %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestKubeconfig(t *testing.T) {
+	needsSops(t)
+	dir := t.TempDir()
+	path, folder := filepath.Join(dir, "site.yaml"), filepath.Join(dir, "secrets")
+	for _, args := range [][]string{{"init", "--site", path}, {"secrets", "--site", path, "--to", folder}} {
+		if _, stderr, code := run(t, args...); code != 0 {
+			t.Fatal(stderr)
+		}
+	}
+	stdout, stderr, code := run(t, "kubeconfig", "storage", "--site", path, "--secrets", folder)
+	if code != 0 || !strings.Contains(stdout, "server: https://192.0.2.84:6443\n") || !strings.Contains(stdout, "current-context: example-storage\n") {
+		t.Errorf("got %d, %s\n%s", code, stderr, stdout)
+	}
+	stdout, stderr, code = run(t, "kubeconfig", "mine", "--site", path, "--secrets", folder)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "there is no cluster mine, only management, storage and platform") {
+		t.Errorf("got %d, %s\n%s", code, stderr, stdout)
 	}
 }
 

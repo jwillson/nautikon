@@ -56,8 +56,8 @@ follows, and files on one workstation. nautikon is that procedure as one program
 **N13 is probably the largest piece.** Today the platform's files hold the reference's own values, and there is no
 written way to make them for another site. vibe-cluster is taking those values out.
 
-**What stays with a person:** the shares that unseal the keeper, the site's signing key, its one DNS rule, and the
-yes to every erased disk.
+**What stays with a person:** a copy of the folder of secrets, one `nautikon apply` after the keeper has restarted, the
+site's signing key, its one DNS rule, and the yes to every erased disk.
 
 **What nautikon leaves alone:** everything after Flux starts. From then on, git owns the platform.
 
@@ -85,7 +85,8 @@ yes to every erased disk.
    targets and not pass marks: "let's keep this a bit flexible".
 8. **koptes learns fixed addresses**, so that it can make the temporary cluster on the site's own network.
 9. **The log store is OpenSearch.** See below.
-10. **Inside the clusters the product is called `nautikon`**, not `vibe-cluster`. vibe-cluster changes its release branch.
+10. **Inside the clusters the product is called `nautikon`**, not `vibe-cluster`. Its release branch does so since
+    2027-01-02.
 11. **The project publishes its own image of Open OnDemand**, the web portal for Slurm, because there is no official one.
     Until then, every site would have had to build it.
 12. **In a cluster without workers, the control planes take ordinary workloads.** koptes sets that up.
@@ -135,5 +136,160 @@ Each stops for the maintainer to look.
 | 4 | Storage and platform clusters (N4, N6) | The reference's gates pass. Every step a person takes is counted, planned or not |
 | 5 | Teardown, backup, the rest of the secrets, release (N9, N10, N11, N14) | Everything is destroyed, then rebuilt from a downloaded release and a backup. |
 | 6 | The stranger's test | A host that has never run the lab, with only the release and its documentation |
+
+## Milestone 3: how it works
+
+Started on 2027-01-01. These are Claude's choices, to look at with the result.
+
+1. **nautikon runs on the Linux host itself,** as koptes does. The host is on every network of the clusters, so nautikon
+   reaches each machine directly. It runs as an ordinary user who may use libvirt, and never asks for root.
+2. **`nautikon apply` is a list of steps.** Each one looks whether its part is there and right, builds it if not, and looks
+   again. So a second run goes on where the first one stopped, and nothing has to remember how far it got.
+3. **It touches only its own.** A machine is nautikon's if its disks are in `host.images`. Another machine or network with the
+   same name stops it before the first change.
+4. **The gateway and the keeper are Ubuntu's release image,** pinned by its checksum. Their settings are files that nautikon
+   writes over ssh. Only what changed is restarted. What they must not lose lies on a disk of its own.
+5. **No machine is trusted at first sight.** nautikon makes its ssh key and the machines' host keys before they exist, in the
+   folder of secrets.
+6. **Power control is built in.** Cluster API wants to switch each machine on and off as it does with a real server. The
+   lab uses a container with full rights over the host for that. nautikon gets a small service of its own instead, which
+   knows only the site's machines.
+
+| Part | What | Proven by |
+|---|---|---|
+| 3a | `nautikon doctor`: what the host lacks, with the command that helps | Each planted lack is found |
+| 3b | The gateway: router, DHCP, DNS, time, git, images | A machine behind it uses each one. What it must not reach, it doesn't |
+| 3c | The keeper: unsealing and alerts, and the watchdog on the gateway | A sealed store opens by itself. An alert arrives, and so does one about silence |
+| 3d | Power control | The client that Tinkerbell uses switches a machine, and can't see another one |
+| 3e | The temporary cluster, made by koptes, with the release's management part | Everything that Flux delivers is ready |
+| 3f | The management cluster. It takes over itself, and the temporary one goes | No machine restarts while it changes hands |
+
+After each part, the run is killed at a random point and started again. CI does this with real virtual machines: with the
+service machines alone (`TestRealMachines`), and with everything, from an empty host to a management cluster that looks after
+itself (`TestRealInstallation`). That takes ten minutes. Then all machines lose their power, and everything comes back.
+
+How the keeper (3c) works:
+
+- **OpenBao 2.7.4 and ntfy 2.41.0 run as plain programs,** each pinned by its checksum. nautikon downloads them on the host,
+  as it does with Ubuntu's image. OpenBao 2.7 no longer has the storage `file`, so it uses `pebbledb`.
+- **Everything that the keeper knows comes from the folder of secrets:** the key that opens the platform's store, the
+  platform's token for it, the certificate, and the accounts of the alerts. So a lost keeper is made again without a backup.
+  The keeper's own store is thrown away at every start and filled again with the same key, and still opens the platform's.
+- **There are no shares to keep.** They would protect nothing, because whoever has the folder can make the keeper again. The key
+  is only in the keeper's memory. After the keeper restarts, a person runs `nautikon apply` once, and until then the platform's
+  store doesn't open if it restarts too. An alert says so. If only the program crashes, it comes back by itself.
+- **People read the alerts** at `https://<site>-keeper.<zone>` with a password from the folder. The gateway lets them through to
+  that address and port.
+- **The watchdog is a part of nautikon** and runs on the gateway, or on the keeper if the site has no gateway. It reports a
+  cluster that is silent for 10 minutes, one that was never heard in its first day, a keeper that doesn't open stores, and a
+  certificate that ends soon. It tells people once a day until it is over, and then that it is over. If the site file names an
+  address outside, it calls that every minute while people can be told. Only somebody outside can notice that the whole host is off.
+- **It also brings the alerts of the storage and the management cluster to people.** Only the platform can do that by itself. In
+  the reference, nobody hears of them.
+
+How the power control (3d) works:
+
+- **It is nautikon itself,** as a service of the user's own systemd on the host, so nobody has to be root. It goes on when the
+  user logs out. It speaks Redfish, which Tinkerbell knows from real servers, and can only list the clusters' machines, say
+  whether one is on, and switch it. The plan asks for a proof with the client that Tinkerbell uses: that is `test/bmclib`.
+- **It knows a machine by its UUID.** So nobody can switch somebody else's machine that has got the same name.
+- **Only the management cluster gets an answer,** and only with the password from the folder of secrets. Each `nautikon apply`
+  asks from the gateway, which has to be refused. If a firewall on the host is in the way, nautikon says how to open it.
+- **The clusters' machines start from their disk,** and from the network only once when the management cluster asks the power
+  control for it, as with a real server. That is how Tinkerbell installs a machine, and does it again later. So an installed
+  machine starts at once, also while the management cluster is down, and nobody else in its network can give it a system.
+  The other way round, each start would take three to four minutes longer if nobody answers, because UEFI waits about a
+  minute for each of its ways. They have no Secure Boot, because what Tinkerbell sends isn't signed. Once a machine is there,
+  its disk stays, whatever happens to the machine.
+- **An installation has to end with off and on** (3f: Tinkerbell's boot mode `customboot`). A virtual machine that restarts by
+  itself keeps the order that it was turned on with, so it would ask the network once more. The reference starts the new
+  kernel out of the old one instead, and for that it has to know the partitions of the image.
+- **One gap is Tinkerbell's.** Up to 0.26.0 it doesn't check the certificate of a power control, so a machine in the same network
+  that claims the host's address would get the password. The fix is on its main branch since 2026-12-09, and the client in it
+  accepts nautikon's certificate and refuses another one (tried with bmclib 2.3.6). nautikon's first release takes a
+  Tinkerbell with that fix. Its objects for the machines then also need `providerOptions.providers: [gofish]`, or it tries
+  other protocols too, which check nothing. If there is no such release by then, a network filter of libvirt can refuse
+  whoever claims the host's address.
+
+How the temporary cluster (3e) works:
+
+- **The site's git repository comes first.** If it is empty, `nautikon apply --release <folder>` fills it with one
+  commit. After that it belongs to the people of the site, and nautikon only reads it. It can also be on a git server of the
+  site's own, whose host key is then in the site file, because nautikon and Flux trust nobody at first sight.
+- **Every node starts from an image that ktistes has built.** `image` in the site file names it, with its other files beside it.
+  Without `image`, nautikon has ktistes build one, with the site's version of Kubernetes and what the release adds in
+  `node-image/`. Another version or folder makes another image, and the gateway keeps each one under a name of its own,
+  because Cluster API may still install a machine from it. Its disk has only 8 GiB, because each machine writes all of it when
+  it is installed, and then makes its file system as large as its own disk. On a server of the site's own, nautikon only looks
+  whether the image is there.
+- **koptes makes the cluster** in the folder `temporary` in `host.images`: one machine, which is there for about an hour. It has
+  the management cluster's ranges for pods and services, because these never leave a cluster. `nautikon doctor` counts no
+  memory or room for it, because it is gone before the storage and the platform cluster need theirs.
+- **Nobody has to choose its addresses.** It needs four, and takes the highest in the machines' network that nothing in the site
+  file has. `nautikon check` names them.
+- **It runs only what installs machines.** nautikon takes that from the release's own management cluster: Cluster API,
+  Tinkerbell, and all that these need. Only three addresses differ. Nothing of it gets into the site's repository.
+- **A cluster gets its network before Flux,** because Flux needs one. nautikon installs Cilium with the version and the settings
+  from the repository, so that Flux takes it over without a change. It does so in a way that a second run can repeat after the
+  first was killed. For that it downloads `kubectl` and `helm`, each pinned by its checksum.
+- **Still to prove:** the real koptes and ktistes. As long as they are private, CI can't get them, and its test of a whole
+  installation has stand-ins for these two.
+
+How the management cluster (3f) works:
+
+- **nautikon only describes it,** to Cluster API and Tinkerbell on the temporary cluster. They do the rest, as they do later
+  for the other two clusters. Tinkerbell has a machine start from the network once, writes the image on its disk, and
+  switches it off and on.
+- **A machine finds everything for its first start on its own disk.** Tinkerbell puts it there together with the image. The
+  other way would be a service that gives it to whoever asks, and the keys of the cluster are a part of it.
+- **The network in which machines are installed has to be trusted all the same.** While Tinkerbell installs a machine, it
+  tells all of that, unencrypted, to whoever names the address of the machine's network card. So only the site's own machines
+  belong in the machines' network, and before milestone 4 the release has to keep the pods of the other clusters away from
+  Tinkerbell.
+- **nautikon installs a machine only if nobody has ever written anything on its disk.** It sees that by the size of the
+  disk's file, also while the machine is on. In every other case it says how a person starts over, and changes nothing.
+- **What Kubernetes stores is encrypted, all of it.** The keys of every cluster are in there. The key for that is in the
+  folder of secrets, and the host gives it to the control planes. Cluster API never sees it.
+- **Every machine has a small proxy** at `kubernetes:7443`, which knows all control planes. So the cluster's shared address,
+  which kube-vip moves from one to another, isn't needed for a start from cold.
+- **If an installation fails, nautikon has it tried again,** once in each run. If a machine only wasn't switched off or on, that
+  takes seconds, so it gets four more tries. It needs them: up to 0.26.0 Tinkerbell sometimes loses track of its own work there.
+- **The temporary cluster stops before it hands over,** for good. Then nautikon copies what it knows, with who owns what and
+  who has set what. It compares both, and only then may the management cluster begin. So there are never two that look after
+  the same machines, and nothing happens to the machines. If that stops anywhere, the next run goes on. Only at the end does
+  koptes remove the temporary cluster.
+- **Each controller of the management cluster has to say that it waits,** before it may begin. Now and then the one for
+  Tinkerbell sees its part before it sees that the cluster is paused, and would look again only after ten minutes. Then nautikon
+  takes its wrong note away, and it looks at once.
+- **Cluster API installs every machine that isn't noted as installed,** and erases it with that. So nautikon looks at each of
+  these notes before the management cluster may begin, and stops if one is missing.
+- **nautikon gets into the cluster with a certificate that it makes itself** from the folder of secrets, and that ends after
+  a day. `nautikon kubeconfig` prints one for a person. So nobody has to keep a file from the cluster.
+- **Later runs look at it as at everything else:** whether it answers, has what the repository says, and has all its
+  machines. First they start those that are off, because what the repository has waits for all of them. They don't change
+  machines yet: that comes with milestone 4, where all clusters need it. If the site file has more or fewer machines than the
+  cluster, nautikon says so and stops.
+- **The control planes' certificates are valid for three years,** the longest that Cluster API allows. A control plane that
+  is made again gets new ones.
+- **An image is whole on a machine, or not there.** containerd notes that it has one before its files are on the disk. If the
+  power went in the next half minute, what started from it failed for good, and said nothing. CI's test showed that, so every
+  machine now uses containerd's option `image_pull_with_sync_fs`. For the images that a machine brings along, ktistes has to
+  do the same, because they are loaded before nautikon's settings are there.
+- **CI installs a cluster with one control plane,** because its computer hardly has enough memory for more. With three, the same
+  test passed once on 2027-01-02. nautikon was killed six times on the way, and everything came back after the power cut.
+- **Still to prove:** workers on real machines, which milestone 4 needs. In `TestRealControllers`, the real Cluster API and
+  Tinkerbell install two of them, but the test plays the machines.
+
+What the release asks of nautikon in parts that are still to come (its `clusters/machines.md` has the whole list):
+
+- **The storage cluster's workers** need the labels `nautikon/san-role` (`lun`, `mds` or `object`) and `nautikon/san-tier`,
+  and the taint `nautikon/san-storage=true:NoSchedule`.
+- **The platform cluster's workers** need a card on the storage network, called `enp6s0`, and the label
+  `nautikon/storage-network=true`. Without it, the driver for shared files never starts. They also need a disk of their own
+  at `/opt/local-path-provisioner`, or a new installation deletes what is there. Those with data disks for Mayastor need the
+  label `openebs.io/engine=mayastor` and 1024 huge pages of 2 MiB.
+- **A machine that is switched off at times** needs the taint `nautikon/intermittent` (`NoSchedule`).
+- **Keycloak's file with the users** carries the name of its realm. nautikon takes that name from the release's own
+  `nautikon-realm.json`. The file comes with the rest of the secrets for OpenBao, in milestone 5.
 
 Layout, lint rules, CI and releases are the same as in the other four tools.

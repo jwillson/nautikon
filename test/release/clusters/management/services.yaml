@@ -1,0 +1,78 @@
+# What the management cluster gets. kustomization.yaml adds what is the same for all.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: site}
+spec:
+  path: ./site
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: cilium}
+spec:
+  path: ./platform/cilium
+  dependsOn: [{name: site}]
+  postBuild: {substituteFrom: [{kind: ConfigMap, name: site}]}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: flux-system}
+spec:
+  path: ./platform/flux
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: kubelet-csr-approver}
+spec:
+  path: ./platform/kubelet-csr-approver
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: cert-manager}
+spec:
+  path: ./platform/cert-manager
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: capi-core}
+spec:
+  path: ./platform/capi-core
+  dependsOn: [{name: site}, {name: cert-manager}]
+  postBuild: {substituteFrom: [{kind: ConfigMap, name: site}]}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: capi-bootstrap-kubeadm}
+spec:
+  path: ./platform/capi-bootstrap-kubeadm
+  dependsOn: [{name: site}, {name: capi-core}]
+  postBuild: {substituteFrom: [{kind: ConfigMap, name: site}]}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: capi-control-plane-kubeadm}
+spec:
+  path: ./platform/capi-control-plane-kubeadm
+  dependsOn: [{name: site}, {name: capi-core}]
+  postBuild: {substituteFrom: [{kind: ConfigMap, name: site}]}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: tinkerbell-crds}
+spec:
+  path: ./platform/tinkerbell-crds
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: tinkerbell}
+spec:
+  path: ./platform/tinkerbell
+  dependsOn: [{name: site}, {name: tinkerbell-crds}]
+  postBuild: {substituteFrom: [{kind: ConfigMap, name: site}]}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: capt}
+spec:
+  path: ./platform/capt
+  dependsOn: [{name: site}, {name: capi-core}, {name: tinkerbell-crds}]
+  postBuild: {substituteFrom: [{kind: ConfigMap, name: site}]}

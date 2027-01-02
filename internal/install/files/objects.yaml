@@ -1,0 +1,181 @@
+# What Cluster API and Tinkerbell have to know about a cluster. What an object needs comes before it.
+apiVersion: v1
+kind: Namespace
+metadata: {name: {{ json .Namespace }}}
+---
+# Cluster API looks for the cluster's CA under this name. It makes the other keys by itself.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Name }}-ca
+  labels: {cluster.x-k8s.io/cluster-name: {{ json .Name }}}
+type: cluster.x-k8s.io/secret
+data: {tls.crt: {{ base64 (printf "%s" .Keys.Certificate) }}, tls.key: {{ base64 (printf "%s" .Keys.Key) }}}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: power}
+type: kubernetes.io/basic-auth
+data: {username: {{ base64 .PowerUser }}, password: {{ base64 .Power.Password }}}
+{{- range .Machines }}
+---
+apiVersion: bmc.tinkerbell.org/v1alpha1
+kind: Machine
+metadata: {name: {{ json .Name }}}
+spec:
+  connection:
+    host: {{ json $.Site.Host.Address }}
+    port: {{ $.PowerPort }}
+    authSecretRef: {name: power, namespace: {{ json $.Namespace }}}
+    insecureTLS: false
+    providerOptions:
+      preferredOrder: [gofish]
+      redfish: {port: {{ $.PowerPort }}, systemName: {{ json .Name }}, useBasicAuth: true}
+---
+# A machine that Tinkerbell knows and that may start from the network can lose what is on its disk. So none may,
+# until Cluster API has a use for it.
+apiVersion: tinkerbell.org/v1alpha1
+kind: Hardware
+metadata:
+  name: {{ json .Name }}
+  labels: {nautikon/cluster: {{ json $.Name }}, nautikon/role: {{ json .Role }}, nautikon/machine: {{ json .Name }}}
+spec:
+  auto: {enrollmentEnabled: false}
+  bmcRef: {apiGroup: bmc.tinkerbell.org, kind: Machine, name: {{ json .Name }}}
+  disks: [{device: /dev/vda}]
+  interfaces:
+  - dhcp:
+      arch: x86_64
+      hostname: {{ json .Name }}
+      ip: {address: {{ json .Address }}, gateway: {{ json ($.Site.Server "router") }}, netmask: {{ json $.Netmask }}}
+      mac: {{ json (index $.MACs .Name) }}
+      name_servers: [{{ json ($.Site.Server "dns") }}]
+      uefi: true
+    netboot: {allowPXE: false, allowWorkflow: true}
+  metadata: {instance: {hostname: {{ json .Name }}, id: {{ json (index $.MACs .Name) }}}}
+{{- end }}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta1
+kind: TinkerbellCluster
+metadata: {name: {{ json .Name }}}
+spec: {controlPlaneEndpoint: {host: {{ json .API }}, port: 6443}}
+
+{{- /* How machines with some labels are installed */}}
+{{- define "template" }}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1beta1
+kind: TinkerbellMachineTemplate
+metadata: {name: {{ json .name }}}
+spec:
+  template:
+    spec:
+      hardwareAffinity: {required: [{labelSelector: {matchLabels: {{ json .labels }}}}]}
+      # Only a machine that was off takes its disk first again.
+      bootOptions:
+        bootMode: customboot
+        custombootConfig:
+          preparingActions: [{powerAction: 'off'}, {oneTimeBootDeviceAction: {device: [pxe], efiBoot: true}}, {powerAction: 'on'}]
+          postActions: [{powerAction: 'off'}, {powerAction: 'on'}]
+      templateOverride: {{ .workflow }}
+{{- end }}
+
+{{- /* What every machine finds at its first start, and who may log in. The proxy doesn't run as root, and its
+settings are no secret. */}}
+{{- define "files" }}
+          {path: /etc/chrony/conf.d/nautikon.conf, owner: 'root:root', permissions: '0600', content: {{ file "chrony.conf" }}},
+          {path: /etc/containerd/conf.d/nautikon.toml, owner: 'root:root', permissions: '0600', content: {{ file "containerd.toml" }}},
+          {path: /etc/kubernetes/apiserver-proxy/haproxy.cfg, owner: 'root:root', permissions: '0644', content: {{ file "haproxy.cfg" }}},
+          {path: /etc/kubernetes/manifests/apiserver-proxy.yaml, owner: 'root:root', permissions: '0600', content: {{ file "apiserver-proxy.yaml" }}},
+          {path: /etc/kubernetes/patches/kubeletconfiguration+strategic.yaml, owner: 'root:root', permissions: '0600', content: {{ file "kubelet.yaml" }}},
+{{- end }}
+{{- define "users" }}
+          {{- range $user, $keys := .Admins }}
+          {name: {{ json $user }}, sudo: 'ALL=(ALL) NOPASSWD:ALL', shell: /bin/bash, groups: adm, primaryGroup: {{ json $user }}, sshAuthorizedKeys: {{ json $keys }}},
+          {{- end }}
+{{- end }}
+{{- template "template" (dict "name" (print .Name "-control-plane") "labels" (dict "nautikon/cluster" .Name "nautikon/role" "control-plane") "workflow" (file "workflow.yaml")) }}
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+kind: KubeadmControlPlane
+metadata:
+  name: {{ .Name }}-control-plane
+  annotations: {controlplane.cluster.x-k8s.io/skip-kube-proxy: ''}
+spec:
+  replicas: {{ len .ControlPlanes }}
+  version: {{ json .Site.Kubernetes }}
+  {{- if ge (len .ControlPlanes) 3 }}
+  # There is no spare machine, so an old one goes first. Cluster API only allows that with three.
+  rollout: {strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0}}}
+  {{- end }}
+  machineTemplate:
+    spec: {infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: TinkerbellMachineTemplate, name: {{ .Name }}-control-plane}}
+  kubeadmConfigSpec:
+    clusterConfiguration:
+      # Three years, the longest that Cluster API allows. New machines get new certificates.
+      certificateValidityPeriodDays: 1095
+      apiServer:
+        extraArgs: [{name: encryption-provider-config, value: /etc/kubernetes/encryption.yaml}]
+        extraVolumes: [{name: encryption, hostPath: /etc/kubernetes/encryption.yaml, mountPath: /etc/kubernetes/encryption.yaml, readOnly: true, pathType: File}]
+    initConfiguration:
+      patches: {directory: /etc/kubernetes/patches}
+      skipPhases: [addon/kube-proxy] # Cilium does its work
+      {{- if not .Workers }}
+      nodeRegistration: {taints: []}
+      {{- end }}
+    joinConfiguration:
+      patches: {directory: /etc/kubernetes/patches}
+      {{- if not .Workers }}
+      nodeRegistration: {taints: []}
+      {{- end }}
+    files: [
+          {{- template "files" . }}
+          {path: /etc/kubernetes/manifests/kube-vip.yaml, owner: 'root:root', permissions: '0600', content: {{ file "kube-vip.yaml" }}},
+    ]
+    preKubeadmCommands: [{{ file "prepare.sh" }}, {{ file "encryption.sh" }}]
+    users: [
+          {{- template "users" . }}
+    ]
+{{- range .Workers }}
+---
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+kind: KubeadmConfigTemplate
+metadata: {name: {{ json .Name }}}
+spec:
+  template:
+    spec:
+      joinConfiguration: {patches: {directory: /etc/kubernetes/patches}}
+      files: [
+          {{- template "files" $ }}
+      ]
+      preKubeadmCommands: [{{ file "prepare.sh" }}]
+      users: [
+          {{- template "users" $ }}
+      ]
+{{- /* Each one has a template of its own. Otherwise two can get the same machine at the same time. */}}
+{{- template "template" (dict "name" .Name "labels" (dict "nautikon/cluster" $.Name "nautikon/machine" .Name) "workflow" (file "workflow.yaml")) }}
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineDeployment
+metadata: {name: {{ json .Name }}}
+spec:
+  clusterName: {{ json $.Name }}
+  replicas: 1
+  rollout: {strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+  selector: {matchLabels: {cluster.x-k8s.io/cluster-name: {{ json $.Name }}, nautikon/machine: {{ json .Name }}}}
+  template:
+    metadata: {labels: {cluster.x-k8s.io/cluster-name: {{ json $.Name }}, nautikon/machine: {{ json .Name }}}}
+    spec:
+      clusterName: {{ json $.Name }}
+      version: {{ json $.Site.Kubernetes }}
+      bootstrap: {configRef: {apiGroup: bootstrap.cluster.x-k8s.io, kind: KubeadmConfigTemplate, name: {{ json .Name }}}}
+      infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: TinkerbellMachineTemplate, name: {{ json .Name }}}
+{{- end }}
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata: {name: {{ json .Name }}}
+spec:
+  clusterNetwork: {pods: {cidrBlocks: [{{ json .Pods }}]}, services: {cidrBlocks: [{{ json .Services }}]}}
+  controlPlaneEndpoint: {host: {{ json .API }}, port: 6443}
+  controlPlaneRef: {apiGroup: controlplane.cluster.x-k8s.io, kind: KubeadmControlPlane, name: {{ .Name }}-control-plane}
+  infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: TinkerbellCluster, name: {{ json .Name }}}

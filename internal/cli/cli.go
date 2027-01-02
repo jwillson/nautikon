@@ -8,12 +8,16 @@ import (
 	"slices"
 
 	"github.com/spf13/cobra"
+
+	"github.com/jwillson/nautikon/internal/host"
 )
 
 // App is the command line, with what it takes from outside.
 type App struct {
 	Stdout, Stderr io.Writer
 	BuildInfo      *debug.BuildInfo // of this program; nil if there is none
+	Host           host.System
+	Program        string // the path of nautikon itself, which also runs on the gateway
 }
 
 // Run runs one command line and returns the exit code.
@@ -24,7 +28,7 @@ func (a App) Run(ctx context.Context, args []string) int {
 		SilenceErrors: true, // printed below, the same way for every command
 		SilenceUsage:  true,
 	}
-	root.AddCommand(initCommand(), checkCommand(), secretsCommand(), renderCommand(), updateCommand(), versionCommand(a.BuildInfo))
+	root.AddCommand(initCommand(), checkCommand(), a.doctorCommand(), secretsCommand(), a.applyCommand(), kubeconfigCommand(), renderCommand(), updateCommand(), a.serveCommand(), versionCommand(a.BuildInfo))
 	root.SetOut(a.Stdout)
 	root.SetErr(a.Stderr)
 	// With nil, cobra would read the arguments of the process.

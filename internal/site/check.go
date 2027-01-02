@@ -3,6 +3,7 @@ package site
 import (
 	"cmp"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -28,6 +29,9 @@ var (
 // result may have 63.
 const longestName = 51
 
+// The names of nautikon's own machines are the site's with up to 10 characters more.
+const longestSite = 53
+
 // The file system of a tier has the label san- and its name, and XFS allows 12
 // characters.
 const longestTier = 8
@@ -35,6 +39,9 @@ const longestTier = 8
 // The accounts of people in Linux. Those below belong to the system and to
 // services such as Slurm.
 const firstUID, lastUID, longestUser = 1000, 59999, 32
+
+// machineUsers are on the machines before the admin.
+var machineUsers = []string{"root", "nautikon", "git"}
 
 // yamlWords are names that YAML reads as true, false or nothing. A release uses
 // names without quotes.
@@ -100,7 +107,27 @@ func check(s *Site, root *yaml.Node) []mistake {
 	k.storage()
 	k.disks()
 	k.users()
+	if len(k.mistakes) == 0 { // or nobody knows yet who has which address
+		k.temporary()
+	}
 	return k.mistakes
+}
+
+// temporary finds the addresses for the temporary cluster: the highest ones that nobody has.
+func (k *checker) temporary() {
+	network, need := k.Network.Machines, 1+len(k.Clusters.Management.Addresses)
+	ip := network.Addr().As4()
+	binary.BigEndian.PutUint32(ip[:], binary.BigEndian.Uint32(ip[:])|^uint32(0)>>network.Bits())
+	// The last address can't belong to a machine, and neither can the first.
+	for a := netip.AddrFrom4(ip).Prev(); network.Addr().Less(a) && len(k.spare) < need; a = a.Prev() {
+		_, claimed := k.claimed[a]
+		if !claimed && !slices.ContainsFunc(k.onMachines, func(r reserved) bool { return r.Contains(Address{a}) }) {
+			k.spare = append(k.spare, Address{a})
+		}
+	}
+	if len(k.spare) < need {
+		k.add(place{"network", "machines"}, "only %d addresses in %s belong to nobody, and the temporary cluster that installs the first one needs %d", len(k.spare), network, need)
+	}
 }
 
 func (k *checker) general() {
@@ -108,6 +135,8 @@ func (k *checker) general() {
 		k.add(place{"name"}, "name is missing")
 	} else if bad := badName(k.Name); bad != "" {
 		k.add(place{"name"}, "%q can't be the site's name: %s", k.Name, bad)
+	} else if len(k.Name) > longestSite {
+		k.add(place{"name"}, "%s has more than %d characters", k.Name, longestSite)
 	}
 	if k.Zone == "" {
 		k.add(place{"zone"}, "zone is missing")
@@ -119,10 +148,15 @@ func (k *checker) general() {
 	} else if !release.MatchString(k.Kubernetes) {
 		k.add(place{"kubernetes"}, "%q is not a version of Kubernetes, such as v1.38.0", k.Kubernetes)
 	}
+	if image := k.Image; image != "" && (!path.IsAbs(image) || path.Ext(image) != ".qcow2") {
+		k.add(place{"image"}, "%q is not the full path of a .qcow2 file, such as /var/lib/nautikon/node.qcow2", image)
+	}
 	if k.Admin.User == "" {
 		k.add(place{"admin", "user"}, "admin.user is missing")
 	} else if bad := badName(k.Admin.User); bad != "" {
 		k.add(place{"admin", "user"}, "%q can't be the name of admin.user: %s", k.Admin.User, bad)
+	} else if slices.Contains(machineUsers, k.Admin.User) {
+		k.add(place{"admin", "user"}, "%q can't be the name of admin.user: every machine has a user of this name already", k.Admin.User)
 	}
 	if len(k.Admin.SSHKeys) == 0 {
 		k.add(place{"admin", "ssh_keys"}, "admin.ssh_keys has no key, so nobody could log in to the machines")
@@ -133,13 +167,13 @@ func (k *checker) general() {
 			k.add(place{"admin", "ssh_keys", i}, "this is not a public key, such as the line in ~/.ssh/id_ed25519.pub")
 		}
 	}
-	if k.Host.SSH == "" {
-		k.add(place{"host", "ssh"}, "host.ssh is missing")
-	}
 	if images := k.Host.Images; images == "" {
 		k.add(place{"host", "images"}, "host.images is missing")
 	} else if !path.IsAbs(images) || path.Clean(images) == "/" {
 		k.add(place{"host", "images"}, "%q is not the full path of a folder, such as /var/lib/nautikon", images)
+	} else if strings.ContainsAny(images, " '\"\\$%") {
+		// A service runs from there, and systemd reads these characters in its own way.
+		k.add(place{"host", "images"}, `host.images can't have a space, a quote, \, $ or %% in it`)
 	}
 	if card := k.Host.RDMAInterface; card != "" {
 		at := place{"host", "rdma_interface"}
@@ -262,6 +296,15 @@ func (k *checker) reserve(others []reserved, at place, name string, r Range, n N
 func (k *checker) uplink() {
 	at := place{"network", "uplink"}
 	uplink := k.Network.Uplink
+	if name := uplink.Interface; name != "" && !interfaces.MatchString(name) {
+		k.add(at.to("interface"), "%q is not the name of a network interface, such as enp1s0", name)
+	}
+	if slices.Contains(uplink.DNS, Address{}) {
+		k.add(at.to("dns"), "%s has an empty line", at.to("dns"))
+	}
+	if slices.Contains(uplink.Allow, Network{}) {
+		k.add(at.to("allow"), "%s has an empty line", at.to("allow"))
+	}
 	if !uplink.Router.IsValid() && !uplink.Gateway.IsValid() {
 		return
 	}
@@ -328,6 +371,7 @@ func (k *checker) own(at place, a Address, owner string) {
 }
 
 func (k *checker) services() {
+	k.required(place{"host", "address"}, k.Host.Address)
 	at := place{"services", "existing"}
 	known := slices.Concat(gatewayServices, keeperServices, []Service{watchdog})
 	for _, service := range slices.Sorted(maps.Keys(k.Services.Existing)) {
@@ -341,6 +385,10 @@ func (k *checker) services() {
 			k.git(here, where)
 		} else if slices.Contains([]Service{"images", "unseal", "alerts", watchdog}, service) {
 			k.web(here, service, where)
+		} else if ip, err := netip.ParseAddr(where); err != nil || !ip.Is4() {
+			k.add(here, "%q is not an IPv4 address, and %s has to be one", where, here)
+		} else if service == "router" {
+			k.inside(here, Address{ip}, k.Network.Machines, "network.machines")
 		}
 		// One address can have several of the site's services.
 		if ip, err := netip.ParseAddr(where); err == nil && k.claimed[ip] == "" {
@@ -348,12 +396,25 @@ func (k *checker) services() {
 		}
 	}
 
+	if key := k.Services.GitHostKey; key != "" {
+		here := place{"services", "git_host_key"}
+		if !strings.HasPrefix(k.Services.Existing["git"], "ssh:") {
+			k.add(here, "nothing uses %s: it is for a git server of the site's own that is asked over ssh", here)
+		} else if !isPublicKey(key) {
+			k.add(here, "%s is not a public ssh key, such as ssh-ed25519 AAAA…", here)
+		}
+	}
 	if prefix := k.Services.AlertsPrefix; prefix != "" {
 		if bad := badName(prefix); bad != "" {
 			k.add(place{"services", "alerts_prefix"}, "%q can't be services.alerts_prefix: %s", prefix, bad)
 		}
 	}
-	k.required(place{"host", "address"}, k.Host.Address)
+	if where := k.Services.Heartbeat; where != "" {
+		if address, err := url.Parse(where); err != nil || address.Scheme != "https" && address.Scheme != "http" || address.Hostname() == "" {
+			// Without the value, which is secret.
+			k.add(place{"services", "heartbeat"}, "services.heartbeat is not an address such as https://heartbeat.example.org/name")
+		}
+	}
 	k.serviceMachine("gateway", k.Services.Gateway, gatewayServices)
 	k.serviceMachine("keeper", k.Services.Keeper, keeperServices)
 	if _, ok := k.Services.Existing[watchdog]; !ok && !k.Services.Gateway.IsValid() && !k.Services.Keeper.IsValid() {
@@ -369,6 +430,8 @@ func (k *checker) git(at place, where string) {
 		k.add(at, "%s is not an address that Flux can read, such as ssh://git@git.example.org/platform.git", at)
 	} else if _, ok := address.User.Password(); ok {
 		k.add(at, "%s has a password in it, and everybody who reads the site's repository would see it", at)
+	} else if address.Scheme == "ssh" && k.Services.GitHostKey == "" {
+		k.add(at, "services.git_host_key is missing: the public key by which %s proves who it is. ssh-keyscan -t ed25519 shows it, and whoever runs the server can say whether it is the right one", address.Hostname())
 	}
 }
 
@@ -427,7 +490,10 @@ func (k *checker) names() {
 		clusters[name] = true
 	}
 
-	taken := map[string]bool{}
+	taken := map[string]bool{k.Name + temporary: true}
+	for _, m := range k.ServiceMachines() {
+		taken[m.Name] = true
+	}
 	for _, c := range k.InOrder() {
 		for i, m := range c.Machines {
 			at := place{"clusters", c.Name, "machines", i, "name"}
@@ -440,6 +506,8 @@ func (k *checker) names() {
 				k.add(at, "%s has more than %d characters", m.Name, longestName)
 			case taken[m.Name]:
 				k.add(at, "%s is already the name of a machine", m.Name)
+			case m.Name == "ns": // the gateway answers to it
+				k.add(at, "ns.%s is already the name of the site's DNS server", k.Zone)
 			}
 			taken[m.Name] = true
 		}

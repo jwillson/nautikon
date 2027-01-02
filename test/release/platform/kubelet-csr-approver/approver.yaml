@@ -1,0 +1,14 @@
+# The kubelets ask the cluster to sign their certificates, and somebody has to say yes. Otherwise
+# nobody gets through to a pod, and Cluster API not to etcd.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata: {name: postfinance, namespace: flux-system}
+spec: {type: oci, interval: 1h, url: 'oci://ghcr.io/postfinance/charts'}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: kubelet-csr-approver, namespace: kube-system}
+spec:
+  interval: 1h
+  chart: {spec: {chart: kubelet-csr-approver, version: 1.3.0, sourceRef: {kind: HelmRepository, name: postfinance, namespace: flux-system}}}
+  values: {replicas: 1, bypassDnsResolution: true, providerRegex: '^management-[0-9]+$'}

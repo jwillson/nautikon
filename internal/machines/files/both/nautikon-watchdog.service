@@ -1,0 +1,19 @@
+# Written by nautikon.
+[Unit]
+Description=Notices when a cluster is silent, and tells people
+Wants=network-online.target
+After=network-online.target nftables.service
+Requires=nftables.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/nautikon serve watchdog ${CREDENTIALS_DIRECTORY}/watchdog.yaml --state ${STATE_DIRECTORY}
+DynamicUser=yes
+StateDirectory=nautikon-watchdog
+LoadCredential=watchdog.yaml:/etc/nautikon/watchdog.yaml
+CapabilityBoundingSet=
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

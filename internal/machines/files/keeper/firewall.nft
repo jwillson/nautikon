@@ -1,0 +1,30 @@
+# Written by nautikon from the site file. Change the site file instead.
+# This replaces its own table at one go, and touches no other.
+table inet nautikon
+delete table inet nautikon
+table inet nautikon {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state vmap { established : accept, related : accept, invalid : drop }
+		iifname "lo" accept
+		icmp type echo-request accept
+		icmpv6 type { echo-request, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		ip saddr { {{join .Close ", "}} } tcp dport 22 accept
+{{- if .Runs "unseal"}}
+		ip saddr { {{join .Platform ", "}} } tcp dport 8200 accept
+{{- end}}
+{{- if .Runs "alerts"}}
+		ip saddr {{.Network.Machines}} tcp dport 2586 accept
+		# For people, wherever they are.
+		tcp dport 443 accept
+{{- end}}
+{{- if .Guards}}
+		ip saddr {{.Network.Machines}} tcp dport 9095 accept
+{{- end}}
+	}
+
+	# It passes nothing on.
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+}

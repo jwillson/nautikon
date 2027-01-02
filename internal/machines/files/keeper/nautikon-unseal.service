@@ -1,0 +1,30 @@
+# Written by nautikon.
+[Unit]
+Description=Opens the platform's store of secrets
+Wants=network-online.target
+After=network-online.target nftables.service
+Requires=nftables.service
+StartLimitIntervalSec=0
+# The key is only in the memory. After a restart of the machine, nautikon apply brings it.
+ConditionPathExists=/run/nautikon/unseal/key
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/bao server -config=/etc/nautikon/unseal.hcl
+ExecStartPost=/usr/local/lib/nautikon/unseal
+DynamicUser=yes
+LoadCredential=key:/run/nautikon/unseal/key
+LoadCredential=token:/run/nautikon/unseal/token
+LoadCredential=keeper.pem:/etc/nautikon/keeper.pem
+# It is empty at each start.
+RuntimeDirectory=nautikon-unseal
+RuntimeDirectoryMode=0700
+Environment=HOME=/run/nautikon-unseal
+CapabilityBoundingSet=
+# Nor does a crash write the key to the disk.
+LimitCORE=0
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

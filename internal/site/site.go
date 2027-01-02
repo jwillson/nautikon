@@ -7,6 +7,8 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -22,12 +24,12 @@ type Site struct {
 	Name       string `yaml:"name"`
 	Zone       string `yaml:"zone"`
 	Kubernetes string `yaml:"kubernetes"`
+	Image      string `yaml:"image"` // the machines start from it. Empty if nautikon has ktistes build one
 	Admin      struct {
 		User    string   `yaml:"user"`
 		SSHKeys []string `yaml:"ssh_keys"`
 	} `yaml:"admin"`
 	Host struct {
-		SSH           string  `yaml:"ssh"`
 		Address       Address `yaml:"address"`
 		Images        string  `yaml:"images"`         // the folder for the machines' own disks
 		RDMAInterface string  `yaml:"rdma_interface"` // empty if there is none
@@ -41,17 +43,26 @@ type Site struct {
 			Fixed   Network `yaml:"fixed"`   // the zero value if no pod has a fixed address
 		} `yaml:"storage"`
 		Uplink struct {
-			Network Network `yaml:"network"` // the zero value if the site file has no uplink
-			Router  Address `yaml:"router"`  // the zero value if DHCP decides
-			Gateway Address `yaml:"gateway"` // the same
+			Interface string    `yaml:"interface"` // empty for the one that the host itself uses
+			Network   Network   `yaml:"network"`   // the zero value if the site file has no uplink
+			Router    Address   `yaml:"router"`    // the zero value if DHCP decides
+			Gateway   Address   `yaml:"gateway"`   // the same
+			DNS       []Address `yaml:"dns"`       // empty for the servers that the host itself asks
+			Allow     []Network `yaml:"allow"`     // private networks that the machines may reach
 		} `yaml:"uplink"`
 	} `yaml:"network"`
 	Services struct {
 		Gateway  Address            `yaml:"gateway"` // the zero value if the site has all its services
 		Keeper   Address            `yaml:"keeper"`  // the same
 		Existing map[Service]string `yaml:"existing"`
+		// By which the site's own git server proves who it is. Empty if it has none that
+		// is asked over ssh.
+		GitHostKey string `yaml:"git_host_key"`
 		// The topics of the alerts start with it. Empty for the site's name.
 		AlertsPrefix string `yaml:"alerts_prefix"`
+		// An address outside that the watchdog calls. Empty if there is none, and secret
+		// otherwise.
+		Heartbeat string `yaml:"heartbeat"`
 	} `yaml:"services"`
 	Clusters struct {
 		Management Cluster `yaml:"management"`
@@ -63,6 +74,8 @@ type Site struct {
 		Platform Cluster `yaml:"platform"`
 	} `yaml:"clusters"`
 	Users []User `yaml:"users"`
+
+	spare []Address // that nobody has, for the temporary cluster
 }
 
 // User is a person with an account in Slurm and its portal.
@@ -155,6 +168,20 @@ func (s *Site) URL(service Service) string {
 	return ""
 }
 
+// AlertsPrefix is the start of the topics of the alerts.
+func (s *Site) AlertsPrefix() string { return cmp.Or(s.Services.AlertsPrefix, s.Name) }
+
+// Runs says whether nautikon runs a service, because the site has none of its own.
+func (s *Site) Runs(service Service) bool { return s.Services.Existing[service] == "" }
+
+// Server is where the machines find the router, DHCP, DNS or the time.
+func (s *Site) Server(service Service) Address {
+	if s.Runs(service) {
+		return s.Services.Gateway
+	}
+	return Address{netip.MustParseAddr(s.Services.Existing[service])} // check has parsed it before
+}
+
 // InOrder returns the clusters in the order in which they are built.
 func (s *Site) InOrder() []NamedCluster {
 	return []NamedCluster{
@@ -164,9 +191,42 @@ func (s *Site) InOrder() []NamedCluster {
 	}
 }
 
-// HostName returns the host's name, without the user who logs in.
-func (s *Site) HostName() string {
-	return s.Host.SSH[strings.LastIndex(s.Host.SSH, "@")+1:]
+// Gateway returns the machine for the gateway's services. It has no address if the site
+// needs none.
+func (s *Site) Gateway() Machine {
+	// It also keeps the images of all other machines.
+	return Machine{Name: s.Name + "-gateway", Address: s.Services.Gateway, CPUs: 2, MemoryGiB: 2, SystemDiskGiB: 20, DataDiskGiB: 40}
+}
+
+// Keeper returns the one for the keeper's. It has no data disk, because nautikon can make
+// again all that is on it.
+func (s *Site) Keeper() Machine {
+	return Machine{Name: s.Name + "-keeper", Address: s.Services.Keeper, CPUs: 2, MemoryGiB: 2, SystemDiskGiB: 20}
+}
+
+// ServiceMachines returns the machines that nautikon makes for what has to run
+// before the first cluster. A site that has all of it gets none.
+func (s *Site) ServiceMachines() []Machine {
+	return slices.DeleteFunc([]Machine{s.Gateway(), s.Keeper()}, func(m Machine) bool { return !m.Address.IsValid() })
+}
+
+// temporary is what the name of the temporary machine has beside the site's.
+const temporary = "-temporary"
+
+// Temporary returns the cluster that installs the machines of the first one, and goes away
+// when that one can take care of itself. Nobody chooses its addresses. The ranges for pods
+// and services are the first one's, because these never leave a cluster.
+func (s *Site) Temporary() NamedCluster {
+	first := s.Clusters.Management
+	own := s.spare[0]
+	disk := max(40, first.Machines[0].SystemDiskGiB) // the image fits there
+	c := Cluster{API: own, Pods: first.Pods, Services: first.Services, Addresses: map[string]Address{}, Machines: []Machine{
+		{Name: s.Name + temporary, Role: ControlPlane, Address: own, CPUs: 4, MemoryGiB: 8, SystemDiskGiB: disk},
+	}}
+	for i, name := range slices.Sorted(maps.Keys(first.Addresses)) {
+		c.Addresses[name] = s.spare[1+i]
+	}
+	return NamedCluster{"temporary", &c}
 }
 
 const (

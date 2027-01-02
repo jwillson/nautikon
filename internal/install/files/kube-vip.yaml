@@ -1,0 +1,28 @@
+# One of the control planes has the address of the cluster's API. It asks the API server on its own machine.
+apiVersion: v1
+kind: Pod
+metadata: {name: kube-vip, namespace: kube-system}
+spec:
+  hostNetwork: true
+  priorityClassName: system-node-critical
+  containers:
+  - name: kube-vip
+    image: ghcr.io/kube-vip/kube-vip:v1.3.3@sha256:6ffacb684a7931640c402e41c027e3a45ec687df648eb3ade28943893248312f
+    args: [manager]
+    env:
+    - {name: address, value: {{ json .API }}}
+    - {name: port, value: '6443'}
+    - {name: cp_enable, value: 'true'}
+    - {name: cp_detect, value: 'true'}
+    - {name: cp_namespace, value: kube-system}
+    - {name: svc_enable, value: 'false'}
+    - {name: vip_arp, value: 'true'}
+    - {name: vip_leaderelection, value: 'true'}
+    - {name: vip_leaseduration, value: '15'}
+    - {name: vip_renewdeadline, value: '10'}
+    - {name: vip_retryperiod, value: '2'}
+    - {name: vip_nodename, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+    - {name: prometheus_server, value: '127.0.0.1:2112'}
+    securityContext: {capabilities: {drop: [ALL], add: [NET_ADMIN, NET_RAW]}}
+    volumeMounts: [{name: admin, mountPath: /etc/kubernetes/admin.conf, readOnly: true}]
+  volumes: [{name: admin, hostPath: {path: /etc/kubernetes/admin.conf, type: File}}]

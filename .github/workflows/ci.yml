@@ -46,47 +46,95 @@ jobs:
           version: v2.16.0
       - name: no private addresses
         # Nothing here belongs to one network. Examples use the documentation
-        # ranges, such as 192.0.2.0/24.
+        # ranges, such as 192.0.2.0/24. Only the firewall names the private ranges
+        # themselves, by their first addresses.
         run: |
-          private='\b(10(\.[0-9]{1,3}){3}|(192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\.[0-9]{1,3}){2}|fd[0-9a-f]{2}:[0-9a-f]{0,4}:)'
-          git grep -nE "$private" && found=0 || found=$?
+          private='\b(?!(10\.0|172\.16|192\.168|100\.64)\.0\.0\b)(10(\.[0-9]{1,3}){3}|(192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\.[0-9]{1,3}){2}|fd[0-9a-f]{2}:[0-9a-f]{0,4}:)'
+          git grep -nP "$private" && found=0 || found=$?
           test "$found" = 1  # 0: there is one. Anything else: the search failed.
-      - name: sops, which the tests of the secrets need
+      - name: the programs that the tests need
+        # virsh brings a libvirt for tests along.
         run: |
-          curl -fsSLo "$RUNNER_TEMP/sops" https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
-          echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  $RUNNER_TEMP/sops" | sha256sum -c
-          sudo install "$RUNNER_TEMP/sops" /usr/local/bin/sops
+          sudo apt-get update -q && sudo apt-get install -y -q acl cloud-init libvirt-clients qemu-utils
+          test/sops.sh
       - name: test
         run: go test -race ./...
-      - name: build for every platform
+      - name: the client that Tinkerbell uses can switch machines
+        # A module of its own, so that nautikon doesn't depend on that client.
+        working-directory: test/bmclib
+        run: go vet ./... && go test -race ./...
+      - name: the program builds, and knows its commit
         run: |
-          for platform in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
-            echo "$platform"
-            CGO_ENABLED=0 GOOS=${platform%/*} GOARCH=${platform#*/} \
-              go build -trimpath -o "$RUNNER_TEMP/$platform/" ./cmd/nautikon
-          done
-      - name: the program knows its commit
-        run: |
-          "$RUNNER_TEMP/linux/amd64/nautikon" version | tee version.txt
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/" ./cmd/nautikon
+          "$RUNNER_TEMP/nautikon" version | tee version.txt
           grep -F "(commit $(git rev-parse --short=12 HEAD))" version.txt
 
-  other-systems:
-    # Weekly, because these machines cost more for a private repository.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    needs: go
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  machines:
+    # With real virtual machines: runs that are killed at any moment, power cuts, and new
+    # machines that go on where the old ones stopped.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go test ./...
-      - run: go build ./cmd/nautikon
-      - run: ./nautikon version
+      - run: test/host.sh
+      - name: test
+        # sg: the user is in the group libvirt only since the last step.
+        env:
+          NAUTIKON_TEST_MACHINES: 'yes'
+        run: sg libvirt -c "$(which go) test -v -timeout 25m -run TestRealMachines ./internal/cli"
+
+  cluster:
+    # With a real cluster, its network, and Flux. The runner brings Docker and kind along.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: test
+        env:
+          NAUTIKON_TEST_CLUSTER: 'yes'
+        run: go test -v -timeout 20m -run TestRealCluster ./internal/cluster
+
+  controllers:
+    # With the real controllers of Cluster API and Tinkerbell, which run as programs here. The
+    # test plays the machines.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: the programs that the test needs
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libvirt-clients
+          test/sops.sh
+      - name: test
+        env:
+          NAUTIKON_TEST_CONTROLLERS: 'yes'
+        run: go test -v -timeout 10m -run TestRealControllers ./internal/install
+
+  installation:
+    # All of it with real virtual machines: Cluster API and Tinkerbell install the management
+    # cluster, and it takes over itself. Only koptes and ktistes have stand-ins.
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: test/host.sh
+      - name: test
+        # sg: the user is in the group libvirt only since the last step.
+        env:
+          NAUTIKON_TEST_INSTALLATION: '1'
+        run: sg libvirt -c "$(which go) test -v -timeout 75m -run TestRealInstallation ./internal/cli"
 
   vulnerabilities:
     # Known security holes in what the program uses. Weekly, because new ones
@@ -105,7 +153,7 @@ jobs:
   report:
     # Nobody watches the weekly run, so a failure opens an issue.
     if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    needs: [go, other-systems, vulnerabilities]
+    needs: [go, machines, cluster, controllers, installation, vulnerabilities]
     runs-on: ubuntu-latest
     permissions:
       issues: write

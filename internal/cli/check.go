@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -35,12 +38,13 @@ func checkCommand() *cobra.Command {
 
 // summary says what the site file would build, and what it would erase.
 func summary(s *site.Site) ([]byte, error) {
-	clusters, machines, size := s.InOrder(), 0, 0
-	for _, c := range clusters {
-		machines += len(c.Machines)
-		for _, m := range c.Machines {
-			size += int(m.SystemDiskGiB + m.DataDiskGiB)
-		}
+	machines := slices.Clone(s.ServiceMachines())
+	for _, c := range s.InOrder() {
+		machines = append(machines, c.Machines...)
+	}
+	size := 0
+	for _, m := range machines {
+		size += int(m.SystemDiskGiB + m.DataDiskGiB)
 	}
 	disks := map[site.Data][]site.MachineDisk{}
 	for _, d := range s.Disks() {
@@ -48,14 +52,27 @@ func summary(s *site.Site) ([]byte, error) {
 	}
 
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "%s is in order: %d clusters with %d machines. Nothing was changed.\n\n", s.Name, len(clusters), machines)
+	services := len(s.ServiceMachines())
+	fmt.Fprintf(&out, "%s is in order: %d clusters with %d machines", s.Name, len(s.InOrder()), len(machines)-services)
+	if services > 0 {
+		fmt.Fprintf(&out, ", and %d with services for them", services)
+	}
+	fmt.Fprint(&out, ". Nothing was changed.\n\n")
 	// Each cluster's disks can fit alone and not together. Only the host knows
 	// how much room it has.
-	fmt.Fprintf(&out, "The machines' own disks can grow to %d GiB together, in %s of %s.\n\n", size, s.Host.Images, s.HostName())
+	fmt.Fprintf(&out, "The machines' own disks can grow to %d GiB together, in %s.\n\n", size, s.Host.Images)
+	temporary := s.Temporary()
+	addresses := append(slices.Collect(maps.Values(temporary.Addresses)), temporary.API)
+	slices.SortFunc(addresses, func(a, b site.Address) int { return b.Compare(a.Addr) })
+	words := make([]string, len(addresses))
+	for i, a := range addresses {
+		words[i] = a.String()
+	}
+	fmt.Fprintf(&out, "A temporary cluster installs the first one. Until it is gone, it has the highest addresses that belong to nobody:\n  %s\n\n", strings.Join(words, ", "))
 	if len(disks[site.Erase]) == 0 {
-		fmt.Fprintf(&out, "Building it would erase no disk of %s.\n", s.HostName())
+		fmt.Fprint(&out, "Building it would erase no disk of the host.\n")
 	} else {
-		fmt.Fprintf(&out, "Building it would ERASE these disks of %s:\n", s.HostName())
+		fmt.Fprint(&out, "Building it would ERASE these disks of the host:\n")
 		if err := list(&out, disks[site.Erase]); err != nil {
 			return nil, err
 		}

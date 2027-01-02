@@ -21,7 +21,7 @@ func secretsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			made, err := secrets.Make(cmd.Context(), to, s.Name)
+			made, err := secrets.Make(cmd.Context(), to, s)
 			if err != nil {
 				return err
 			}

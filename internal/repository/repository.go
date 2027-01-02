@@ -5,7 +5,6 @@
 package repository
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,8 +18,12 @@ import (
 	"github.com/jwillson/nautikon/internal/site"
 )
 
+// Machines is the folder of a release with what the machines need beside Kubernetes. ktistes
+// adds it to their image.
+const Machines = "node-image"
+
 // parts are the folders of a release. Anything else in it stays behind.
-var parts = []string{"clusters", "platform"}
+var parts = []string{"clusters", "platform", Machines}
 
 // Variables returns the values of the site, by the names that a release uses.
 // What the site doesn't have is not there.
@@ -33,11 +36,10 @@ func Variables(s *site.Site) map[string]string {
 		"SITE_NETWORK": s.Network.Machines.String(),
 
 		"SITE_GIT_URL":     s.URL("git"),
-		"SITE_IMAGES_URL":  s.URL("images"),
 		"SITE_UNSEAL_URL":  s.URL("unseal"),
 		"SITE_ALERTS_URL":  s.URL("watchdog"),
 		"SITE_NTFY_URL":    s.URL("alerts"),
-		"SITE_NTFY_PREFIX": cmp.Or(s.Services.AlertsPrefix, s.Name),
+		"SITE_NTFY_PREFIX": s.AlertsPrefix(),
 	}
 	if storage := s.Network.Storage; storage.Network.IsValid() {
 		values["SITE_STORAGE_NETWORK"] = storage.Network.String()
@@ -61,9 +63,7 @@ func Variables(s *site.Site) map[string]string {
 			}
 		}
 		values[cluster+"NODES"] = strings.Join(nodes, ",")
-		for name, address := range c.Addresses {
-			values[cluster+"ADDRESS_"+variable(name)] = address.String()
-		}
+		addAddresses(values, cluster, c)
 	}
 	// Scratch files can be lost at any time, so a tier that keeps them is fine.
 	const home, scratch = "SITE_STORAGE_FILES_HOME", "SITE_STORAGE_FILES_SCRATCH"
@@ -71,6 +71,20 @@ func Variables(s *site.Site) map[string]string {
 		values[scratch] = values[home]
 	}
 	return values
+}
+
+// TemporaryVariables returns the ones that have another value on the temporary cluster. It
+// gets the files of the management cluster, whose addresses have to be free for that one.
+func TemporaryVariables(s *site.Site) map[string]string {
+	values := map[string]string{}
+	addAddresses(values, "SITE_MANAGEMENT_", s.Temporary())
+	return values
+}
+
+func addAddresses(values map[string]string, cluster string, c site.NamedCluster) {
+	for name, address := range c.Addresses {
+		values[cluster+"ADDRESS_"+variable(name)] = address.String()
+	}
 }
 
 func addRange(values map[string]string, name string, r site.Range) {
@@ -92,7 +106,7 @@ func Write(s *site.Site, release string, secrets map[string][]byte, to string) (
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	folders := []string{"clusters", "platform"}
+	folders := slices.Clone(parts)
 	for _, c := range s.InOrder() {
 		folders = append(folders, "clusters/"+c.Name)
 	}
