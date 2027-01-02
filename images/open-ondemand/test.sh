@@ -102,7 +102,9 @@ chmod 400 "$dir/slurm.key"
 # 401 is the user slurm in Slinky's images.
 podman unshare sh -c "cp '$dir/slurm.key' '$dir/controller.key' && chown 401:401 '$dir/controller.key'"
 
-# portal <name> <portal file> <secret> [option...]: starts a portal as the release does.
+# Kubernetes' volumes start empty. Without this option, podman copies what the image has in that place.
+empty=notmpcopyup
+# portal <name> <portal file> <secret> [option...]: starts a portal as the release does, with one more volume.
 portal() {
   local name=$net-$1 file=$2 secret=$3
   shift 3
@@ -116,7 +118,7 @@ portal() {
     -v "$dir/passwd:/etc/passwd:ro" -v "$dir/group:/etc/group:ro" \
     -v "$dir/slurm.key:/etc/slurm/slurm.key:ro" \
     -v "$dir/provider:/provider:ro" -v "$dir/tls.key:/provider.key:ro" -v "$dir/tls.crt:/provider.crt:ro" \
-    --tmpfs /var/lib/ondemand-nginx --tmpfs /tmp:mode=0777 --tmpfs /home:mode=0755 \
+    --tmpfs "/var/lib/ondemand-nginx:mode=0777,$empty" --tmpfs "/tmp:mode=0777,$empty" --tmpfs "/home:mode=0755,$empty" \
     "$@" "$image" >/dev/null
 }
 # provider <name>: a login provider inside that container, with a certificate from the site's own authority.
@@ -164,6 +166,7 @@ check 'with the right password: the dashboard' 'Open OnDemand|Dashboard' "$page"
 check 'the dashboard knows who it is' 'Logged in as alice' "$page"
 check "the site's cluster is on it" 'Example cluster' "$page"
 check "it runs as that user" '^alice ' "$(podman exec "$net-password" ps -eo user:20,args | grep -i passenger | grep alice || true)"
+check "only the portal gets to its people's settings" '^700 ondemand-nginx$' "$(podman exec "$net-password" stat -c '%a %U' /var/lib/ondemand-nginx)"
 check 'requests are in the log of the container' 'GET /pun/sys/dashboard' "$(podman logs "$net-password" 2>&1)"
 
 # ---- Slurm, which starts after the portal here --------------------------------------------------------------------

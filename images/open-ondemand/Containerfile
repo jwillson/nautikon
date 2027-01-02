@@ -21,6 +21,9 @@ RUN a2enmod -q auth_openidc \
  && a2ensite -q ood-portal \
  && echo 'Listen 8080' > /etc/apache2/ports.conf
 
+# What the portal starts from, for a container with an empty volume in this place.
+RUN cp -a /var/lib/ondemand-nginx /usr/local/share/
+
 # This is no login machine: no ssh, and no accounts from a directory. sackd runs as root, because Slurm's key is
 # mounted for root only.
 RUN cd /etc/supervisor/conf.d \
