@@ -6,16 +6,19 @@ what comes next.
 
 ## Try it
 
-You need Go 1.27. In a clone of this repository:
+nautikon runs on the Linux host that will have all the virtual machines, with an x86-64 processor. You need Go 1.27. In a
+clone of this repository:
 
 ```sh
 go build ./cmd/nautikon
-./nautikon init    # writes site.yaml, an example with comments
-./nautikon check   # checks it, and lists the disks that building would erase
+./nautikon init     # writes site.yaml, an example with comments
+./nautikon check    # checks it, and lists the disks that building would erase
+./nautikon doctor   # says what this host lacks to build it, and the commands that help
 ```
 
-Neither command changes anything on a machine, and `init` never overwrites a file. `check` reports every mistake with
-its line. It reads only the file: whether a disk exists, or has two names, only the host knows.
+None of them changes anything on the host, and `init` never overwrites a file. `check` reports every mistake with its line,
+and reads only the file. `doctor` looks at the host: programs, memory, room, networks, and whether each disk in the file is
+there and not in use.
 
 ## A site's git repository
 
