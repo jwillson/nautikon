@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jwillson/nautikon/internal/cluster/clustertest"
+	"github.com/jwillson/nautikon/internal/host"
+	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/kube"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	"github.com/jwillson/nautikon/internal/run"
@@ -176,6 +178,32 @@ if [ -e /etc/kubernetes/encryption.yaml ]; then stat -c '%a %U' /etc/kubernetes/
 				t.Errorf("got %v, %s\nwant %s", err, out, want)
 			}
 		})
+	}
+}
+
+// ktistes' images have a newer containerd than Ubuntu has. Later versions only pull images in a
+// new way, for which the same setting has another name.
+func TestANewerContainerd(t *testing.T) {
+	t.Parallel()
+	containerd := hosttest.Program(t, host.Download{
+		Name: "containerd 2.3.9", URL: "https://github.com/containerd/containerd/releases/download/v2.3.9/containerd-static-2.3.9-linux-amd64.tar.gz",
+		SHA256: "f4bf30757586f83e8b8e5adb2cf1a2d4b0056108b3fa88308a324a52da1469b6", Program: "containerd",
+	})
+	const ours = "/etc/containerd/conf.d/nautikon.toml"
+	dir := clustertest.Folder(t, map[string]string{"nautikon.toml": files(t, example(t).Objects(), controlPlane)[ours]})
+	config := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(config, []byte("version = 4\nimports = ['"+dir+"/*.toml']\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := run.Run(t.Context(), run.Cmd{Args: []string{containerd, "--config", config, "config", "dump"}, Stdout: &out, Stderr: t.Output()}); err != nil {
+		t.Fatal(err)
+	}
+	for part, want := range map[string]string{"io.containerd.cri.v1.images": "image_pull_with_sync_fs = true\n", "io.containerd.transfer.v1.local": " sync_fs = true\n"} {
+		_, section, _ := strings.Cut(out.String(), "[plugins.'"+part+"']")
+		if section, _, _ = strings.Cut(section, "["); !strings.Contains(section, want) {
+			t.Errorf("%s has%s\nand not %s", part, section, want)
+		}
 	}
 }
 
