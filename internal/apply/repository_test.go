@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,6 +32,23 @@ func release(t *testing.T, files map[string]string) string {
 	return dir
 }
 
+var knownHosts = regexp.MustCompile(`UserKnownHostsFile="([^"]+)"`)
+
+// told returns everything that git is told, with the server's key from its file.
+func told(t *testing.T, c run.Cmd) string {
+	t.Helper()
+	text := strings.Join(slices.Concat(c.Args, c.Env), "\n")
+	file := knownHosts.FindStringSubmatch(text)
+	if file == nil {
+		t.Fatalf("git doesn't know the server: %s", text)
+	}
+	key, err := os.ReadFile(file[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text + "\n" + string(key)
+}
+
 func TestTheSitesRepository(t *testing.T) {
 	w := hosttest.New(t)
 	folder := filepath.Join(t.TempDir(), "secrets")
@@ -53,11 +72,9 @@ func TestTheSitesRepository(t *testing.T) {
 	var asked []string
 	system := w.System()
 	system.Run = func(ctx context.Context, c run.Cmd) error {
-		for i, arg := range c.Args {
-			if arg == url {
-				asked = append(asked, strings.Join(c.Env, "\n"))
-				c.Args[i] = server
-			}
+		if i := slices.Index(c.Args, url); i >= 0 {
+			asked = append(asked, told(t, c))
+			c.Args[i] = server
 		}
 		return run.Run(ctx, c)
 	}
@@ -121,9 +138,9 @@ func TestTheSitesRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, env := range asked {
-		if !strings.Contains(env, folder+"/keys/login.ssh") || !strings.Contains(env, key.Public) {
-			t.Errorf("git runs with %s", env)
+	for _, text := range asked {
+		if !strings.Contains(text, folder+"/keys/login.ssh") || !strings.HasSuffix(text, "\nsite "+key.Public+"\n") {
+			t.Errorf("git runs with %s", text)
 		}
 	}
 	if len(asked) < 5 {
@@ -181,7 +198,7 @@ func TestTheSitesOwnGitServer(t *testing.T) {
 		var asked []string
 		system.Run = func(_ context.Context, c run.Cmd) error {
 			if c.Args[0] == "git" {
-				asked = append(asked, strings.Join(append(c.Args, c.Env...), "\n"))
+				asked = append(asked, told(t, c))
 			}
 			return nil // it prints nothing, so there is nothing
 		}

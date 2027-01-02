@@ -2,7 +2,10 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,16 +52,27 @@ func (r Remote) Copy(ctx context.Context, to string) error {
 
 // git runs it without the settings of whoever runs nautikon, and with nothing but the key.
 // It asks nobody for a password.
-func (r Remote) git(ctx context.Context, env []string, out io.Writer, args ...string) error {
+func (r Remote) git(ctx context.Context, env []string, out io.Writer, args ...string) (err error) {
 	key, err := filepath.Abs(r.Key)
 	if err != nil {
+		return err
+	}
+	// ssh can also ask a program for the host key (KnownHostsCommand), but not for somebody
+	// who has become a member of libvirt's group with newgrp.
+	known, err := os.CreateTemp("", "nautikon-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.Remove(known.Name())) }()
+	_, err = fmt.Fprintln(known, "site", r.HostKey)
+	if err := errors.Join(err, known.Close()); err != nil {
 		return err
 	}
 	env = slices.Concat(env, []string{
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=",
 		"GIT_SSH_COMMAND=ssh -F /dev/null -i " + run.Quote(key) + " -o IdentitiesOnly=yes -o BatchMode=yes" +
-			" -o ConnectTimeout=10 -o ServerAliveInterval=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null" +
-			" -o HostKeyAlias=site -o KnownHostsCommand=" + run.Quote("/usr/bin/env echo site "+r.HostKey),
+			" -o ConnectTimeout=10 -o ServerAliveInterval=10 -o StrictHostKeyChecking=yes -o HostKeyAlias=site" +
+			" -o GlobalKnownHostsFile=/dev/null -o " + run.Quote(`UserKnownHostsFile="`+known.Name()+`"`),
 	})
 	return r.Run(ctx, run.Cmd{Args: append([]string{"git"}, args...), Env: env, Stdout: out})
 }

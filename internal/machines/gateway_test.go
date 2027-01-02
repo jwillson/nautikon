@@ -16,6 +16,7 @@ import (
 	"github.com/jwillson/nautikon/internal/machines"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	"github.com/jwillson/nautikon/internal/repository"
+	"github.com/jwillson/nautikon/internal/run"
 )
 
 // populate gives the machine behind the gateway its addresses, and everybody a web
@@ -183,7 +184,6 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 		w.fails(remotetest.Outside, "chronyd -Q -t 3 'server 203.0.113.37 iburst'", "Timeout reached")
 	})
 
-	dir := t.TempDir() // the machine has it too, unlike one of the next test's own
 	t.Run("git", func(t *testing.T) {
 		t.Parallel()
 		w := world{t, w.Machine}
@@ -193,10 +193,19 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 		}
 		url := s.URL("git")
 		// nautikon fills it from the site's host.
+		dir, keys := t.TempDir(), t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "site"), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		own := repository.Remote{URL: url, Key: "/keys/writer", HostKey: string(bytes.TrimSpace(ssh.MarshalAuthorizedKey(w.HostKey))), Run: w.OnHost}
+		for _, name := range []string{"writer", "stranger"} {
+			if err := os.WriteFile(filepath.Join(keys, name), []byte(w.in(remotetest.Itself, "cat /keys/"+name)+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		own := repository.Remote{
+			URL: strings.Replace(url, "192.0.2.1", w.Address.String(), 1), Key: filepath.Join(keys, "writer"),
+			HostKey: string(bytes.TrimSpace(ssh.MarshalAuthorizedKey(w.HostKey))), Run: run.Run,
+		}
 		if empty, err := own.Empty(t.Context()); err != nil || !empty {
 			t.Errorf("whether it is empty: %t, %v", empty, err)
 		}
@@ -216,7 +225,7 @@ echo "the intruder has [$(dig +short @192.0.2.1 intruder)]"`)
 			t.Errorf("with another host key: %v", err)
 		}
 		other = own
-		other.Key = "/keys/stranger"
+		other.Key = filepath.Join(keys, "stranger")
 		if _, err := other.Empty(t.Context()); err == nil || !strings.Contains(err.Error(), "Permission denied") {
 			t.Errorf("with a stranger's key: %v", err)
 		}
