@@ -21,7 +21,6 @@ bao transit import transit/keys/{{.Key}} @key type=aes256-gcm96 >/dev/null
 bao policy write platform - >/dev/null <<'END'
 path "transit/encrypt/{{.Key}}" { capabilities = ["update"] }
 path "transit/decrypt/{{.Key}}" { capabilities = ["update"] }
-path "auth/token/lookup-self" { capabilities = ["read"] }
 path "auth/token/renew-self" { capabilities = ["update"] }
 END
 # The token lives for ten years, and longer if the platform renews it.

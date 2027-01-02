@@ -138,6 +138,10 @@ func TestKeeper(t *testing.T) {
 
 	t.Run("who reaches it", func(t *testing.T) {
 		w := world{t, w.Machine}
+		// Something listens everywhere. From another path, AppArmor lets systemd stop nc.
+		w.in(remotetest.Itself, `cp "$(command -v nc)" /opt/squatter
+for port in 80 9095; do systemd-run --quiet /opt/squatter -l -k 192.0.2.12 $port; done
+for port in 80 8201 9095; do until nc -z 192.0.2.12 $port; do sleep 0.1; done; done`)
 		w.want("the host", w.open(remotetest.Host, "192.0.2.2"), "22", "443", "2586")
 		w.want("the gateway", w.open(remotetest.Outside, "192.0.2.1"), "22", "443", "2586", "8200")
 		w.want("the platform", w.open(remotetest.Behind, "192.0.2.65"), "443", "2586", "8200")

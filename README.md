@@ -7,8 +7,8 @@ are still to come. [PLAN.md](PLAN.md) says what is next.
 
 ## Try it
 
-nautikon runs on the Linux host that will have all the virtual machines, with an x86-64 processor. You need Go 1.27. In a
-clone of this repository:
+nautikon runs on the Linux host that will have all the virtual machines, with an x86-64 processor and systemd. You need Go
+1.27. In a clone of this repository:
 
 ```sh
 go build ./cmd/nautikon

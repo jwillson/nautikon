@@ -35,6 +35,7 @@ func Examine(ctx context.Context, s System, site *site.Site) (*Host, []Finding) 
 	kvm := s.kvm()
 	all := []Finding{
 		{Need: "KVM, which runs the machines", Err: kvm},
+		{Need: "systemd, which runs the power control", Err: s.systemd()},
 		{Need: "the programs virsh and qemu-img", Err: s.programs("virsh", "qemu-img")},
 		{Need: "sops, which encrypts the site's secrets", Err: s.sops()},
 	}
@@ -79,6 +80,13 @@ func (s System) kvm() error {
 		}
 	}
 	return errors.New("the processor offers no virtualization. Switch on VT-x, or AMD-V (also called SVM), in the computer's firmware settings. If this is a virtual machine itself, its host has to allow nested virtualization")
+}
+
+func (s System) systemd() error {
+	if s.exists("run/systemd/system") {
+		return nil
+	}
+	return errors.New("systemd doesn't run here. nautikon needs a Linux that starts with it, such as Ubuntu, Debian, Fedora or Arch")
 }
 
 func (s System) programs(names ...string) error {

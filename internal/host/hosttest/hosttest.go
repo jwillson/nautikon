@@ -54,17 +54,18 @@ func New(t *testing.T) *World {
 	w := &World{t: t, text: string(site.Example), Virsh: virttest.New(t), Free: 600 << 30, Files: fstest.MapFS{}, Before: func() {}}
 	w.Edit("images: /var/lib/nautikon", "images: "+NewFolder(t))
 	for name, text := range map[string]string{
-		"dev/kvm":                      "",
-		"etc/machine-id":               "0123456789abcdef0123456789abcdef\n",
-		"etc/os-release":               "PRETTY_NAME=\"Ubuntu 26.04 LTS\"\nID=ubuntu\nID_LIKE=debian\n",
-		"etc/resolv.conf":              "nameserver 203.0.113.53\n",
-		"proc/meminfo":                 "MemTotal:       131072000 kB\nMemFree:          100000 kB\n",
-		"proc/net/route":               Routes,
-		"proc/self/mountinfo":          "34 2 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n",
-		"proc/swaps":                   "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/sda2                               partition\t8388604\t0\t-2\n",
-		"proc/sys/kernel/osrelease":    "7.4.0-10-generic\n",
-		"sys/class/net/enp1s0/type":    "1\n",
-		"sys/class/net/enp1s0/address": "00:00:5e:00:53:01\n",
+		"dev/kvm":                       "",
+		"etc/machine-id":                "0123456789abcdef0123456789abcdef\n",
+		"etc/os-release":                "PRETTY_NAME=\"Ubuntu 26.04 LTS\"\nID=ubuntu\nID_LIKE=debian\n",
+		"etc/resolv.conf":               "nameserver 203.0.113.53\n",
+		"proc/meminfo":                  "MemTotal:       131072000 kB\nMemFree:          100000 kB\n",
+		"proc/net/route":                Routes,
+		"proc/self/mountinfo":           "34 2 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n",
+		"proc/swaps":                    "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/sda2                               partition\t8388604\t0\t-2\n",
+		"proc/sys/kernel/osrelease":     "7.4.0-10-generic\n",
+		"run/systemd/system/init.scope": "",
+		"sys/class/net/enp1s0/type":     "1\n",
+		"sys/class/net/enp1s0/address":  "00:00:5e:00:53:01\n",
 	} {
 		w.File(name, text)
 	}

@@ -84,7 +84,7 @@ ip address del 203.0.113.99/32 dev lo`); got != "from 192.0.2.70" {
 		w.in(remotetest.Outside, "ip route add 192.0.2.0/24 via 203.0.113.37")
 		// What the platform serves, and neither its machines nor the gateway. People read the
 		// alerts on the keeper.
-		w.want("outside reaches", w.reach(remotetest.Outside, "192.0.2.70", "192.0.2.71", "192.0.2.65", "192.0.2.2", "192.0.2.1:8088", "203.0.113.37:8088", "192.0.2.1:22", "203.0.113.37:22",
+		w.want("outside reaches", w.reach(remotetest.Outside, "192.0.2.70", "192.0.2.71", "192.0.2.65", "192.0.2.2", "192.0.2.1:8088", "203.0.113.37:8088", "192.0.2.1:9095", "192.0.2.1:22", "203.0.113.37:22",
 			"192.0.2.12:443", "192.0.2.12", "192.0.2.12:2586", "192.0.2.12:8200"), "192.0.2.70", "192.0.2.71", "192.0.2.12:443")
 		// Somebody outside could pretend to be a machine.
 		if got := heard(w, remotetest.Behind, "192.0.2.70", remotetest.Outside, `ip address add 192.0.2.77/32 dev lo
@@ -228,7 +228,7 @@ find . -name '*.lock'`); got != "" {
 		w := world{t, w.Machine}
 		url := repository.Variables(s)["SITE_ALERTS_URL"]
 		post := func(from string) string {
-			return w.in(remotetest.Behind, "curl --silent --output /dev/null --write-out '%{http_code}' --interface "+from+" --data '{}' "+url+"/heartbeat")
+			return w.in(remotetest.Behind, "curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' --interface "+from+" --data '{}' "+url+"/heartbeat")
 		}
 		if got := post("192.0.2.65"); got != "200" {
 			t.Errorf("the platform gets %s", got)
@@ -236,10 +236,11 @@ find . -name '*.lock'`); got != "" {
 		if got := post("192.0.2.70"); got != "403" { // a service, and not a machine
 			t.Errorf("a stranger gets %s", got)
 		}
-		if got := w.in(remotetest.Behind, "curl --silent --fail "+url+"/"); !strings.Contains(got, "platform: heard ") || !strings.Contains(got, "storage: never heard\n") {
+		if got := w.in(remotetest.Behind, "curl --silent --fail --max-time 10 "+url+"/"); !strings.Contains(got, "platform: heard ") || !strings.Contains(got, "storage: never heard\n") {
 			t.Errorf("people read\n%s", got)
 		}
-		w.fails(remotetest.Outside, "curl --silent --max-time 2 http://203.0.113.37:9095/", "")
+		// The password for writing alerts is in it.
+		w.fails(remotetest.Itself, "runuser --user nobody -- cat /etc/nautikon/watchdog.yaml", "Permission denied")
 	})
 
 	t.Run("the admin", func(t *testing.T) {
@@ -269,6 +270,10 @@ func TestChangesOfTheGateway(t *testing.T) {
 		}
 	})
 
+	t.Run("they come back", func(t *testing.T) {
+		world{t, w.Machine}.comesBack("nautikon-dnsmasq")
+		world{t, w.Machine}.comesBack("nautikon-images")
+	})
 	t.Run("what somebody broke", func(t *testing.T) {
 		w := world{t, w.Machine}
 		w.setUp(g)

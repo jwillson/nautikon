@@ -60,6 +60,22 @@ func TestApplyWithoutSecrets(t *testing.T) {
 	}
 }
 
+func TestApplyBesideAnotherOne(t *testing.T) {
+	w := hosttest.New(t)
+	h, _ := host.Examine(t.Context(), w.System(), w.Site)
+	unlock, err := h.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := applyTo(t, w, App{Host: w.System(), Program: os.DevNull}, t.TempDir())
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "another nautikon is building example") {
+		t.Errorf("code %d, %s, %s", code, stdout, stderr)
+	}
+	if err := unlock(); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestApply(t *testing.T) {
 	if testing.Short() {
 		t.Skip("it starts a container")

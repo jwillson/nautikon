@@ -138,6 +138,7 @@ func TestExamineNamesWhatHelps(t *testing.T) {
 		"KVM, on AMD":           {func(w *world) { noKVM(w, "fpu svm ssse3") }, []string{"\n  sudo modprobe kvm_amd"}},
 		"KVM, by the processor": {func(w *world) { noKVM(w, "fpu ssse3") }, []string{"firmware settings", "nested"}},
 
+		"systemd":             {func(w *world) { delete(w.Files, "run/systemd/system/init.scope") }, []string{"systemd doesn't run here"}},
 		"virsh":               {func(w *world) { w.Program = "virsh" }, []string{"virsh: not found", apt, " libvirt-clients "}},
 		"qemu-img":            {func(w *world) { w.Program = "qemu-img" }, []string{"qemu-img: not found", apt, " qemu-utils "}},
 		"qemu-img on Rocky":   {func(w *world) { w.Program = "qemu-img"; w.File("etc/os-release", rocky) }, []string{"qemu-img: not found", dnf, " qemu-img "}},

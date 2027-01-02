@@ -182,6 +182,14 @@ func TestServices(t *testing.T) {
 		}
 	})
 
+	t.Run("a file that changes on its way", func(t *testing.T) {
+		// Linux says that there is more in this one than there is.
+		s := service.Service{Name: "short", Files: []service.File{{Path: "/etc/nautikon/short", From: "/sys/class/net/lo/mtu"}}}
+		if err := s.Make(t.Context(), w.Machine.Machine); err == nil || !strings.Contains(err.Error(), "missed writing") {
+			t.Errorf("got %v", err)
+		}
+	})
+
 	t.Run("it does not work", func(t *testing.T) {
 		w := world{t, w.Machine}
 		s := service.Service{Name: "check", Check: "echo 'nobody answers' >&2; false"}
