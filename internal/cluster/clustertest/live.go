@@ -64,6 +64,32 @@ spec:
 	}
 }
 
+// SmallRelease returns the folder of a release with the least that it takes.
+func SmallRelease(t *testing.T) string {
+	t.Helper()
+	files := Release(t)
+	files["platform/a/a.yaml"] = "zone: ${SITE_ZONE}\n"
+	files["node-image/packages"] = "nfs-common\n"
+	for _, name := range []string{"storage", "platform"} {
+		files["clusters/"+name+"/kustomization.yaml"] = Kustomize + "[]}"
+	}
+	files["clusters/management/seed/root-kustomization.yaml"] = Service("management", "clusters/management", "")
+	var all []string
+	for name, path := range map[string]string{
+		"site": "site", "cilium": "platform/cilium", "flux-system": "platform/flux", "monitoring": "platform/a",
+		"capt": "platform/a", "capi-bootstrap-kubeadm": "platform/a", "capi-control-plane-kubeadm": "platform/a", "tinkerbell": "platform/a",
+	} {
+		more := ", dependsOn: [{name: site}], postBuild: {substituteFrom: [{kind: ConfigMap, name: site}]}"
+		if name == "site" {
+			more = ""
+		}
+		files["clusters/management/"+name+".yaml"] = Service(name, path, more)
+		all = append(all, name+".yaml")
+	}
+	files["clusters/management/kustomization.yaml"] = Kustomize + "[" + strings.Join(all, ", ") + "]}"
+	return Folder(t, files)
+}
+
 // chart is the one that the release names. It makes a key, and keeps the one that is there.
 const chart = `
 apiVersion: v1

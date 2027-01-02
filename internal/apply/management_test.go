@@ -11,9 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jwillson/nautikon/internal/cluster/clustertest"
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
 	"github.com/jwillson/nautikon/internal/image"
+	"github.com/jwillson/nautikon/internal/repository"
 	"github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/secrets"
 	"github.com/jwillson/nautikon/internal/steps"
@@ -96,10 +98,11 @@ func management(paused bool) string {
 // managed is a host with what belongs to the management cluster.
 type managed struct {
 	*hosttest.World
-	t       *testing.T
-	secrets string
-	knows   string // the same as in the test above
-	calls   []run.Cmd
+	t          *testing.T
+	secrets    string
+	repository string // a folder with what the site's repository has, if that matters
+	knows      string // the same as in the test above
+	calls      []run.Cmd
 }
 
 func newManaged(t *testing.T) *managed {
@@ -129,6 +132,10 @@ func (w *managed) steps() []steps.Step {
 		if !strings.HasSuffix(c.Args[0], ".kubectl") {
 			return others(ctx, c)
 		}
+		if slices.Contains(c.Args, "kustomize") { // this asks no cluster
+			c.Args[0] = hosttest.Program(w.t, host.Kubectl)
+			return others(ctx, c)
+		}
 		w.Before()
 		w.calls = append(w.calls, c)
 		if w.knows == "" {
@@ -143,11 +150,59 @@ func (w *managed) steps() []steps.Step {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	all, err := s.build(w.t.Context(), copied{}, image.Image{Disk: "/images/node.qcow2"}, c)
+	all, err := s.build(w.t.Context(), copied{files: w.repository}, image.Image{Disk: "/images/node.qcow2"}, c)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	return all
+}
+
+// If an installation gets no further, a person reads how to start over. Once the cluster looks
+// after itself, a service that fails is no reason to remove it.
+func TestTheInstallationGetsNoFurther(t *testing.T) {
+	for name, test := range map[string]struct {
+		inUse bool
+		steps []string // which bring services
+	}{
+		"while it is installed": {steps: []string{"the temporary cluster", "the API of the management cluster"}},
+		"later":                 {inUse: true, steps: []string{"the API of the management cluster"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newManaged(t)
+			if test.inUse {
+				w.file("machines/management-0/system.qcow2", 1<<20)
+				w.knows = management(false)
+			}
+			files, err := secrets.Read(w.secrets, w.Site.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.repository = filepath.Join(t.TempDir(), "repository")
+			if _, err := repository.Write(w.Site, clustertest.SmallRelease(t), files, w.repository); err != nil {
+				t.Fatal(err)
+			}
+			all := w.steps()
+			for _, name := range test.steps {
+				i := slices.IndexFunc(all, func(s steps.Step) bool { return s.Name == name })
+				if i < 0 {
+					t.Fatalf("there is no %s", name)
+				}
+				if name == "the temporary cluster" && !strings.Contains(all[i].Help, "koptes destroy") {
+					t.Errorf("if it never comes, it says %q", all[i].Help)
+				}
+				services, err := all[i].Then(t.Context())
+				if err != nil || len(services) < 4 {
+					t.Fatalf("it gets %v, %v", services, err)
+				}
+				for _, s := range services {
+					if says := strings.Contains(s.Help, "undefine --nvram $m") && strings.Contains(s.Help, "koptes destroy"); says == test.inUse || test.inUse && s.Help != "" {
+						t.Errorf("if %s never comes, it says %q", s.Name, s.Help)
+					}
+				}
+			}
+		})
+	}
 }
 
 // Somebody has turned the whole cluster off, or a part of it.

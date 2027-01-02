@@ -50,8 +50,12 @@ func (s Site) build(ctx context.Context, now copied, i image.Image, c install.Cl
 		installs = !done
 	}
 	c.StartOver = s.Host.StartOver(c.Machines, installs || leftover)
+	help := c.StartOver
+	if !installs { // the cluster is in use, and a service that fails is no reason to remove it
+		help = ""
+	}
 	services := func(ctx context.Context) ([]steps.Step, error) {
-		return s.provide(ctx, now, cluster.Cluster{Name: "the management cluster", API: own})
+		return s.provide(ctx, now, help, cluster.Cluster{Name: "the management cluster", API: own})
 	}
 	if !installs {
 		first := c.Returns(own, s.Host.TurnOn)
@@ -62,7 +66,7 @@ func (s Site) build(ctx context.Context, now copied, i image.Image, c install.Cl
 		}
 		return all, nil
 	}
-	temporary, on, err := s.temporary(now, i)
+	temporary, on, err := s.temporary(now, i, help)
 	if err != nil {
 		return nil, err
 	}
@@ -78,13 +82,17 @@ func (s Site) api(cluster string) kube.API {
 }
 
 // provide returns the steps that give a cluster what the repository has for the management
-// cluster.
-func (s Site) provide(ctx context.Context, now copied, c cluster.Cluster) ([]steps.Step, error) {
+// cluster. If one gets no further, a person reads the help.
+func (s Site) provide(ctx context.Context, now copied, help string, c cluster.Cluster) ([]steps.Step, error) {
 	reader, err := secrets.SSH(s.Secrets, s.Name, "management")
 	if err != nil {
 		return nil, err
 	}
 	c.Helm, c.Of = s.Host.File(host.Helm), "management"
 	c.Repository, c.Commit, c.Key, c.HostKey = now.files, now.commit, reader.Private, now.HostKey
-	return c.Steps(ctx)
+	all, err := c.Steps(ctx)
+	for i := range all {
+		all[i].Help = help
+	}
+	return all, err
 }

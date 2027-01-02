@@ -94,16 +94,17 @@ func (s Site) offer(i image.Image, on []remote.Machine) steps.Step {
 
 // temporary is the step that makes the temporary cluster, and then what it takes to install
 // the management cluster. That is the same as what the management cluster has later, at
-// other addresses.
-func (s Site) temporary(now copied, i image.Image) (steps.Step, kube.API, error) {
+// other addresses. If it gets no further, a person reads the help.
+func (s Site) temporary(now copied, i image.Image, help string) (steps.Step, kube.API, error) {
 	on := s.api("temporary")
 	login, err := secrets.SSH(s.Secrets, s.Name, "login")
 	if err != nil {
 		return steps.Step{}, on, err
 	}
 	step := s.Host.Temporary(i.Disk, login, on.Kubeconfig)
+	step.Help = help
 	step.Then = func(ctx context.Context) ([]steps.Step, error) {
-		return s.provide(ctx, now, cluster.Cluster{
+		return s.provide(ctx, now, help, cluster.Cluster{
 			Name: step.Name, API: on, Services: installers, Variables: repository.TemporaryVariables(s.Site),
 			Network: map[string]any{"k8sServiceHost": s.Temporary().API.String(), "k8sServicePort": 6443},
 		})
