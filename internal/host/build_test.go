@@ -645,12 +645,21 @@ func TestTurningMachinesOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Virsh.Ask(t, "start", "management-1")
 	h, _ := host.Examine(t.Context(), w.System(), w.Site)
+	off := func(want string) {
+		t.Helper()
+		if got, err := h.Off(t.Context(), machines); err != nil || got != want {
+			t.Errorf("there is off: %q, %v, and not %q", got, err, want)
+		}
+	}
+	off("management-0")
+	w.Virsh.Ask(t, "start", "management-0")
+	off("management-1")
 	w.Virsh.Calls = nil
 	if err := h.TurnOn(t.Context(), machines); err != nil || w.changes() != "start" {
 		t.Errorf("got %v, and it did %q", err, w.changes())
 	}
+	off("")
 	w.want(w.Virsh.Ask(t, "dominfo", "management-0"), nil, "State:          running")
 	w.want(w.Virsh.Ask(t, "dominfo", "platform-0"), nil, "State:          shut off")
 }

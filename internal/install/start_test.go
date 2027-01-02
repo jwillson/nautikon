@@ -131,15 +131,14 @@ func TestTheFirstStart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m := remotetest.Gateway(t)
-			script := "set -eu\n"
+			// The image of the clusters' machines has containerd, with its own settings. It can run already.
+			script := "set -eu\nmkdir -p /etc/containerd\ncontainerd config default >/etc/containerd/config.toml\nsystemctl start containerd\n"
 			put := func(path string, data []byte) {
 				script += "mkdir -p " + run.Quote(filepath.Dir(path)) + "\nbase64 -d >" + run.Quote(path) + " <<<" + base64.StdEncoding.EncodeToString(data) + "\n"
 			}
 			for path, text := range files(t, objects, test.at) {
 				put(path, []byte(text))
 			}
-			// The image of the clusters' machines has containerd with its own settings.
-			script += "mkdir -p /etc/containerd\ncontainerd config default >/etc/containerd/config.toml\nsystemctl start containerd\n"
 			// This machine isn't a virtual one, so somebody else has to do what its driver does.
 			script += "mkdir -p /driver\nmount -t tmpfs firmware /sys/firmware\n"
 			put("/usr/sbin/modprobe", []byte("#!/bin/sh\n[ \"$*\" = qemu_fw_cfg ] && cp -r /driver /sys/firmware/qemu_fw_cfg\n"))

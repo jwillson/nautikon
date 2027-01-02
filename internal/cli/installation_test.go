@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"strings"
@@ -20,21 +21,23 @@ import (
 // stand-ins: test/node-image.sh for ktistes, and koptes_test.go for koptes. This needs a computer
 // of its own. The variable says how many control planes the cluster gets, 1 or 3.
 func TestRealInstallation(t *testing.T) {
-	planes := os.Getenv("NAUTIKON_TEST_INSTALLATION")
-	if planes == "" {
+	// GitHub's computers have 4 CPUs and 16 GiB for all machines together.
+	planes, size := 1, "cpus: 4, memory_gib: 5"
+	switch os.Getenv("NAUTIKON_TEST_INSTALLATION") {
+	case "":
 		t.Skip("only on a computer that test/host.sh has made ready")
+	case "3":
+		planes, size = 3, "cpus: 2, memory_gib: 3"
 	}
 	h := newHost(t)
 	const image = "/srv/nautikon/node" // QEMU gets to it there
 	h.Log(h.must("../../test/node-image.sh", hosttest.Program(t, host.Ubuntu), "1.38.0", image))
-	// GitHub's computers have 4 CPUs and 16 GiB for all machines together.
-	const one = "- {name: management-0, role: control-plane, address: 192.0.2.41, cpus: 2, memory_gib: 2, system_disk_gib: 20}"
-	machines := strings.Replace(one, "cpus: 2, memory_gib: 2", "cpus: 4, memory_gib: 5", 1)
-	if planes == "3" {
-		machines = strings.Replace(one, "memory_gib: 2", "memory_gib: 3", 1)
-		machines += "\n      " + strings.NewReplacer("-0", "-1", ".41", ".42").Replace(machines) + "\n      " + strings.NewReplacer("-0", "-2", ".41", ".43").Replace(machines)
+	const machine = "- {name: management-%d, role: control-plane, address: 192.0.2.%d, %s, system_disk_gib: 20}"
+	var machines []string
+	for i := range planes {
+		machines = append(machines, fmt.Sprintf(machine, i, 41+i, size))
 	}
-	h.describes(image+".qcow2", "NAUTIKON_TEST_KOPTES=yes exec "+program.Quote(os.Args[0])+` "$@"`, one, machines)
+	h.describes(image+".qcow2", "NAUTIKON_TEST_KOPTES=yes exec "+program.Quote(os.Args[0])+` "$@"`, fmt.Sprintf(machine, 0, 41, "cpus: 2, memory_gib: 2"), strings.Join(machines, "\n      "))
 	defer func() {
 		if t.Failed() {
 			h.look()
@@ -88,6 +91,25 @@ func TestRealInstallation(t *testing.T) {
 		t.Errorf("after the power cut: %v", err)
 	}
 	nothing()
+
+	// One of three may fail. The API goes on, and nautikon starts the machine again.
+	if planes == 3 {
+		h.virsh("destroy", "management-0")
+		// The address of the API may first have to move to another machine.
+		for end := time.Now().Add(5 * time.Minute); ; time.Sleep(5 * time.Second) {
+			_, err := h.run("kubectl", "--kubeconfig="+h.kubeconfig(), "wait", "node/management-0", "--for=condition=Ready=Unknown", "--timeout=2m")
+			if err == nil {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatalf("the API hasn't gone on without one of three: %v", err)
+			}
+		}
+		if out, err := h.show(os.Stdout, h.apply()...); err != nil || !strings.Contains(out, "the management cluster: management-0 is off\n") {
+			t.Errorf("without one of three: %v", err)
+		}
+		nothing()
+	}
 	if now := h.switched(); now != switched {
 		t.Errorf("since the hand-over, somebody has switched a machine:\n%s", strings.TrimPrefix(now, switched))
 	}

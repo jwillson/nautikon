@@ -343,7 +343,7 @@ func TestStartingOver(t *testing.T) {
 		t.Errorf("there is no temporary cluster, and nautikon says %s", got)
 	}
 	says, script, _ := strings.Cut(h.StartOver(machines, true), "\n")
-	if !strings.HasPrefix(says, "If nothing on its machines has to stay, ") {
+	if want := "If nothing on management-0, management-1, management-2 has to stay, these commands remove all of it, "; len(machines) != 3 || !strings.HasPrefix(says, want) {
 		t.Errorf("it says %q", says)
 	}
 	for _, args := range asked(t, script, "koptes", "virsh") {

@@ -15,6 +15,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jwillson/nautikon/internal/cluster/clustertest"
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/image/imagetest"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
@@ -366,7 +367,7 @@ func TestRealMachines(t *testing.T) {
 	}()
 
 	// Nobody knows when the power goes.
-	withRelease := h.apply("--release", smallRelease(t))
+	withRelease := h.apply("--release", clustertest.SmallRelease(t))
 	for range 8 {
 		out, killed, err := h.stopped(time.Second+rand.N(40*time.Second), withRelease)
 		if !killed && !strings.Contains(out, noKoptes) {

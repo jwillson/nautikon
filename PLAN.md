@@ -266,15 +266,16 @@ How the management cluster (3f) works:
 - **nautikon gets into the cluster with a certificate that it makes itself** from the folder of secrets, and that ends after
   a day. `nautikon kubeconfig` prints one for a person. So nobody has to keep a file from the cluster.
 - **Later runs look at it as at everything else:** whether it answers, has what the repository says, and has all its
-  machines. They turn on machines that are off. They don't change machines yet: that comes with milestone 4, where all
-  clusters need it. If the site file has more or fewer machines than the cluster, nautikon says so and stops.
+  machines. First they start those that are off, because what the repository has waits for all of them. They don't change
+  machines yet: that comes with milestone 4, where all clusters need it. If the site file has more or fewer machines than the
+  cluster, nautikon says so and stops.
 - **The control planes' certificates are valid for three years,** the longest that Cluster API allows. A control plane that
   is made again gets new ones.
 - **An image is whole on a machine, or not there.** containerd notes that it has one before its files are on the disk. If the
   power went in the next half minute, what started from it failed for good, and said nothing. CI's test showed that, so every
   machine now uses containerd's option `image_pull_with_sync_fs`.
-- **Still to prove:** more than one real machine. CI's computer has room for a cluster with one control plane. With three, and
-  with workers, the real Cluster API and Tinkerbell do their part in CI (`TestRealControllers`), but the test plays the machines.
+- **Still to prove:** a cluster of several real machines. CI's computer only has room for one with a single control plane. In
+  `TestRealControllers`, the real Cluster API and Tinkerbell install one with two workers, but the test plays the machines.
 
 What the release asks of nautikon in parts that are still to come (its `clusters/machines.md` has the whole list):
 

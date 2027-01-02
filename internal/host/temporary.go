@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 
@@ -64,16 +65,16 @@ func (h *Host) EndTemporary() steps.Step {
 // StartOver says how a person removes the machines of a cluster, and the temporary cluster with
 // them. Then the next run begins again.
 func (h *Host) StartOver(machines []site.Machine, temporary bool) string {
-	names := ""
+	var names []string
 	for _, m := range machines {
-		names += " " + m.Name
+		names = append(names, m.Name)
 	}
-	text := "If nothing on its machines has to stay, these commands remove them, and the next nautikon apply begins again:"
+	text := "If nothing on " + strings.Join(names, ", ") + " has to stay, these commands remove all of it, and the next nautikon apply begins again:"
 	if temporary {
 		text += "\n  koptes destroy --config " + h.forTemporary() + " --yes && rm " + h.forTemporary()
 	}
 	return text + `
-  for m in` + names + `; do
+  for m in ` + strings.Join(names, " ") + `; do
     virsh --connect qemu:///system destroy $m
     virsh --connect qemu:///system undefine --nvram $m
     rm -rf ` + filepath.Join(h.site.Host.Images, "machines") + `/$m
