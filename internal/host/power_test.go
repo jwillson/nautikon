@@ -235,6 +235,16 @@ func TestThePowerControl(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	c.in(remotetest.Host, "ip address add 192.0.2.2/24 dev bridge")
 	comesBack("when its address came late")
+	// Nor does a machine stay off when somebody stops the power control in the middle of a restart.
+	state := "/run/virtual/" + config.Machines["management-0"]
+	login := "nautikon:" + c.secret.Password
+	c.in(remotetest.Itself, "touch /run/slow; echo on >"+state)
+	c.in(remotetest.Behind, "curl --silent --interface "+manager+" --user "+login+" --cacert "+c.ca+` --data '{"ResetType": "PowerCycle"}' https://192.0.2.2:8623/redfish/v1/Systems/management-0/Actions/ComputerSystem.Reset >/dev/null 2>&1 &
+for i in {1..100}; do if grep -q off `+state+`; then exit; fi; sleep 0.05; done; echo 'nobody turns it off'; exit 1`)
+	service("restart")()
+	if got := c.in(remotetest.Itself, "cat "+state+"; rm /run/slow; echo off >"+state); got != "on" {
+		t.Errorf("the machine is %s", got)
+	}
 	works("in the end")
 }
 

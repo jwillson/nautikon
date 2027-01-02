@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,8 +98,8 @@ type Spec struct {
 	Seed   string // the path of a disk with the files for the first boot, if it needs one
 	Cards  []Card
 
-	// Netboot makes it ask the network first, and start from its disk if nobody has
-	// something for it. Tinkerbell installs a machine that way.
+	// Netboot lets it start from the network too, as long as its disk is empty or when
+	// NetworkFirst wants that. Tinkerbell installs a machine that way.
 	Netboot bool
 	Log     string // the path of a file that gets what the machine says on its console
 }
@@ -131,7 +132,7 @@ func (h Host) Define(ctx context.Context, s Spec) error {
 }
 
 // xml describes the machine. libvirt picks the firmware for UEFI, with Secure Boot
-// if the host has one, unless the machine starts from the network: what Tinkerbell sends
+// if the host has one, unless the machine can start from the network: what Tinkerbell sends
 // has no signature.
 func (s Spec) xml() element {
 	devices := []any{}
@@ -170,19 +171,19 @@ func (s Spec) xml() element {
 		console = el("serial", "type", "pty")(el("log", "file", s.Log, "append", "on")()) // libvirt makes the same console of it
 	}
 	start := []any{el("type", "arch", "x86_64", "machine", "q35")("hvm")}
-	var settings []any
 	if s.Netboot {
-		start = append(start, el("firmware")(el("feature", "enabled", "no", "name", "secure-boot")()), el("boot", "dev", "network")())
-		// UEFI would look for a server with IPv6 too, and wait for it each time.
-		settings = append(settings, el("sysinfo", "type", "fwcfg")(el("entry", "name", "opt/org.tianocore/IPv6PXESupport")("n")))
+		start = append(start, el("firmware")(el("feature", "enabled", "no", "name", "secure-boot")()))
 	}
 	start = append(start, el("boot", "dev", "hd")())
+	if s.Netboot {
+		start = append(start, el("boot", "dev", "network")())
+	}
 	devices = append(devices,
 		console,
 		el("channel", "type", "unix")(el("target", "type", "virtio", "name", "org.qemu.guest_agent.0")()),
 		el("rng", "model", "virtio")(el("backend", "model", "random")("/dev/urandom")),
 	)
-	return el("domain", "type", "kvm")(append(settings,
+	return el("domain", "type", "kvm")(
 		el("name")(s.Name),
 		el("uuid")(s.UUID),
 		el("memory", "unit", "GiB")(strconv.Itoa(s.Memory)),
@@ -197,7 +198,43 @@ func (s Spec) xml() element {
 		),
 		el("on_crash")("restart"),
 		el("devices")(devices...),
-	)...)
+	)
+}
+
+// bootOrder is the part of a definition that says from what a machine starts, if it can do so
+// from its disk and from the network.
+var bootOrder = regexp.MustCompile(`(<boot dev='(?:hd|network)'/>)(\s*)(<boot dev='(?:hd|network)'/>)`)
+
+// bootsFrom returns the definition that a machine has the next time it is turned on, and
+// whether it then asks the network before its disk.
+func (h Host) bootsFrom(ctx context.Context, uuid string) (definition string, network bool, err error) {
+	definition, err = h.virsh(ctx, nil, "dumpxml", "--inactive", "--security-info", uuid)
+	if err != nil {
+		return "", false, err
+	}
+	order := bootOrder.FindStringSubmatch(definition)
+	if order == nil {
+		return "", false, fmt.Errorf("the machine %s can't start both from its disk and from the network", uuid)
+	}
+	return definition, order[1] == "<boot dev='network'/>", nil
+}
+
+// AsksNetworkFirst says whether a machine asks the network before its disk the next time it is
+// turned on.
+func (h Host) AsksNetworkFirst(ctx context.Context, uuid string) (bool, error) {
+	_, network, err := h.bootsFrom(ctx, uuid)
+	return network, err
+}
+
+// NetworkFirst changes that. A machine that is on keeps its order until it is turned off, also
+// when it restarts by itself.
+func (h Host) NetworkFirst(ctx context.Context, uuid string, first bool) error {
+	definition, network, err := h.bootsFrom(ctx, uuid)
+	if err != nil || network == first {
+		return err
+	}
+	_, err = h.virsh(ctx, []byte(bootOrder.ReplaceAllString(definition, "$3$2$1")), "define", "/dev/stdin")
+	return err
 }
 
 // Autostart makes a machine start with the host from now on.

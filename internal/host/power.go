@@ -30,6 +30,7 @@ import (
 
 // unit is the power control as a service of the user's own, for which nobody has to be root.
 // The address that it listens on is there only when libvirt has made the machines' network.
+// systemd tells only the power control itself to end, and not the virsh that it waits for.
 const unit = `[Unit]
 Description=nautikon's power control for the machines of %s
 StartLimitIntervalSec=0
@@ -38,6 +39,7 @@ StartLimitIntervalSec=0
 ExecStart=%s serve power %s
 Restart=always
 RestartSec=2
+KillMode=mixed
 NoNewPrivileges=true
 
 [Install]

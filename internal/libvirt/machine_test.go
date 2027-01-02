@@ -280,12 +280,11 @@ func TestAMachineThatStartsFromTheNetwork(t *testing.T) {
 	}
 	text := virsh.Ask(t, "dumpxml", id1)
 	for what, part := range map[string]string{
-		"the network before its disk, which is empty at first": "<boot dev='network'/>\n    <boot dev='hd'/>",
-		"firmware that starts programs without a signature":    "<feature enabled='no' name='secure-boot'/>",
-		"no wait for a server with IPv6":                       "<entry name='opt/org.tianocore/IPv6PXESupport'>n</entry>",
-		"a file with what it says":                             "<log file='/srv/&lt;a&gt; &amp; &apos;b&apos; &quot;c&quot;/console.log' append='on'/>",
-		"a console for virsh console":                          "<console type='pty'",
-		"its disk":                                             "<target dev='vda' bus='virtio'/>\n      <serial>system</serial>",
+		"its disk, and the network if that is empty":        "<boot dev='hd'/>\n    <boot dev='network'/>",
+		"firmware that starts programs without a signature": "<feature enabled='no' name='secure-boot'/>",
+		"a file with what it says":                          "<log file='/srv/&lt;a&gt; &amp; &apos;b&apos; &quot;c&quot;/console.log' append='on'/>",
+		"a console for virsh console":                       "<console type='pty'",
+		"its disk":                                          "<target dev='vda' bus='virtio'/>\n      <serial>system</serial>",
 	} {
 		if !strings.Contains(text, part) {
 			t.Errorf("the machine doesn't have %s: no %s in\n%s", what, part, text)
@@ -298,9 +297,65 @@ func TestAMachineThatStartsFromTheNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	text = virsh.Ask(t, "dumpxml", id2)
-	for _, part := range []string{"<boot dev='network'", "secure-boot", "fwcfg", "<log "} {
+	for _, part := range []string{"<boot dev='network'", "secure-boot", "<log "} {
 		if strings.Contains(text, part) {
 			t.Errorf("the keeper, which starts from its disk, has %s", part)
+		}
+	}
+}
+
+// A server does this for one start, and a virtual machine keeps its order. So it has to change
+// before the start, and back again after it.
+func TestTheNetworkFirst(t *testing.T) {
+	virsh := virttest.New(t)
+	h := libvirt.Host{Run: virsh.Run}
+	node := libvirt.Spec{
+		Name: "platform-0", UUID: id1, CPUs: 2, Memory: 4, Netboot: true, Log: "/srv/console.log",
+		Disks: []libvirt.Disk{{File: "/srv/system.qcow2", Serial: "system"}}, Cards: []libvirt.Card{{MAC: "52:54:00:00:00:01", Network: "default"}},
+	}
+	if err := h.Define(t.Context(), node); err != nil {
+		t.Fatal(err)
+	}
+	before := virsh.Ask(t, "dumpxml", "--inactive", id1)
+	const disk, network = "    <boot dev='hd'/>\n", "    <boot dev='network'/>\n"
+	set := func(first bool, calls int) {
+		t.Helper()
+		virsh.Calls = nil
+		if err := h.NetworkFirst(t.Context(), id1, first); err != nil {
+			t.Fatal(err)
+		}
+		if len(virsh.Calls) != calls {
+			t.Errorf("virsh got %q", virsh.Calls)
+		}
+		want := before
+		if first {
+			want = strings.Replace(before, disk+network, network+disk, 1)
+		}
+		if got := virsh.Ask(t, "dumpxml", "--inactive", id1); got != want {
+			t.Errorf("at the next start it is\n%s\nand not\n%s", got, want)
+		}
+		if got, err := h.AsksNetworkFirst(t.Context(), id1); err != nil || got != first {
+			t.Errorf("it says %t, %v", got, err)
+		}
+	}
+	set(false, 1) // nothing to do
+	set(true, 2)
+	set(true, 1)
+	if err := h.Start(t.Context(), id1); err != nil {
+		t.Fatal(err)
+	}
+	set(false, 2)
+	// This time it still asks the network first.
+	if now := virsh.Ask(t, "dumpxml", id1); !strings.Contains(now, network+disk) || !strings.Contains(now, "<domain type='kvm' id='") {
+		t.Errorf("now it is\n%s", now)
+	}
+
+	if err := h.Define(t.Context(), spec("keeper", id2)); err != nil {
+		t.Fatal(err)
+	}
+	for _, uuid := range []string{id2, "00000000-0000-4000-8000-000000000009"} {
+		if err := h.NetworkFirst(t.Context(), uuid, true); err == nil || !strings.Contains(err.Error(), uuid) {
+			t.Errorf("%s: got %v", uuid, err)
 		}
 	}
 }

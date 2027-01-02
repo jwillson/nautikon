@@ -128,7 +128,7 @@ func TestServePower(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "00000000-0000-4000-8000-000000000001"
-	w.Virsh = virttest.New(t, "<domain type='test'><name>storage-0</name><uuid>"+id+"</uuid><memory>1</memory><os><type>hvm</type></os></domain>")
+	w.Virsh = virttest.New(t, "<domain type='test'><name>storage-0</name><uuid>"+id+"</uuid><memory>1</memory><os><type>hvm</type><boot dev='hd'/><boot dev='network'/></os></domain>")
 	config := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(config, settings.Text(power.Config{
 		Listen: "127.0.0.1:0", Certificate: string(secret.Certificate), From: []string{"127.0.0.1"}, Password: power.Hash(secret.Password), Machines: map[string]string{"storage-0": id},

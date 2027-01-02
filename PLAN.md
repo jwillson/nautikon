@@ -194,9 +194,15 @@ How the power control (3d) works:
 - **It knows a machine by its UUID.** So nobody can switch somebody else's machine that has got the same name.
 - **Only the management cluster gets an answer,** and only with the password from the folder of secrets. Each `nautikon apply`
   asks from the gateway, which has to be refused. If a firewall on the host is in the way, nautikon says how to open it.
-- **The clusters' machines ask the network first,** and start from their disk if nobody there has something for them. That is how
-  Tinkerbell installs a machine, and does it again later. They have no Secure Boot, because what Tinkerbell sends isn't
-  signed. Once a machine is there, its disk stays, whatever happens to the machine.
+- **The clusters' machines start from their disk,** and from the network only once when the management cluster asks the power
+  control for it, as with a real server. That is how Tinkerbell installs a machine, and does it again later. So an installed
+  machine starts at once, also while the management cluster is down, and nobody else in its network can give it a system.
+  The other way round, each start would take three to four minutes longer if nobody answers, because UEFI waits about a
+  minute for each of its ways. They have no Secure Boot, because what Tinkerbell sends isn't signed. Once a machine is there,
+  its disk stays, whatever happens to the machine.
+- **An installation has to end with off and on** (3f: Tinkerbell's boot mode `customboot`). A virtual machine that restarts by
+  itself keeps the order that it was turned on with, so it would ask the network once more. The reference starts the new
+  kernel out of the old one instead, and for that it has to know the partitions of the image.
 - **One gap is Tinkerbell's.** Up to 0.26.0 it doesn't check the certificate of a power control, so a machine in the same network
   that claims the host's address would get the password. The fix is on its main branch since 2026-12-09, and the client in it
   accepts nautikon's certificate and refuses another one (tried with bmclib 2.3.6). nautikon's first release takes a

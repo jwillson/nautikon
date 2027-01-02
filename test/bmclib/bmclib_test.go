@@ -47,7 +47,7 @@ func TestTinkerbellSwitchesMachines(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := func(name, uuid string) string {
-		return "<domain type='test'><name>" + name + "</name><uuid>" + uuid + "</uuid><memory>1</memory><os><type>hvm</type></os></domain>"
+		return "<domain type='test'><name>" + name + "</name><uuid>" + uuid + "</uuid><memory>1</memory><os><type>hvm</type><boot dev='hd'/><boot dev='network'/></os></domain>"
 	}
 	virsh := virttest.New(t, machine("storage-0", id0), machine("somebody-elses", id1))
 
@@ -90,16 +90,19 @@ func TestTinkerbellSwitchesMachines(t *testing.T) {
 		"0.25, which believes every certificate": nil, "later ones": {bmclib.WithSecureTLS(roots)},
 	} {
 		client := connect("storage-0", secret.Password, options...)
-		// An installation begins with the first three.
+		// An installation begins with the first three, and ends with the next two.
 		for i, step := range []struct {
-			do   func(context.Context) (bool, error)
-			want string
+			do         func(context.Context) (bool, error)
+			want, from string // from is what it starts from, now or the next time if it is off
 		}{
-			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "off") }, "Off"},
-			{func(ctx context.Context) (bool, error) { return client.SetBootDevice(ctx, "pxe", false, true) }, "Off"},
-			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "on") }, "On"},
-			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "cycle") }, "On"},
-			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "reset") }, "On"},
+			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "off") }, "Off", "hd"},
+			{func(ctx context.Context) (bool, error) { return client.SetBootDevice(ctx, "pxe", false, true) }, "Off", "network"},
+			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "on") }, "On", "network"},
+			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "off") }, "Off", "hd"},
+			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "on") }, "On", "hd"},
+			{func(ctx context.Context) (bool, error) { return client.SetBootDevice(ctx, "pxe", false, true) }, "On", "hd"},
+			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "cycle") }, "On", "network"},
+			{func(ctx context.Context) (bool, error) { return client.SetPowerState(ctx, "reset") }, "On", "hd"},
 		} {
 			if ok, err := step.do(t.Context()); err != nil || !ok || client.GetMetadata().SuccessfulProvider != "gofish" {
 				t.Errorf("Tinkerbell %s, step %d: %t, %v, by %s", version, i, ok, err, client.GetMetadata().SuccessfulProvider)
@@ -109,6 +112,9 @@ func TestTinkerbellSwitchesMachines(t *testing.T) {
 			}
 			if runs := strings.Contains(virsh.Ask(t, "list", "--uuid"), id0); fmt.Sprint(runs) != map[string]string{"On": "true", "Off": "false"}[step.want] {
 				t.Errorf("Tinkerbell %s, step %d: whether it runs: %t", version, i, runs)
+			}
+			if text := virsh.Ask(t, "dumpxml", id0); strings.Index(text, "<boot dev='"+step.from+"'/>") != strings.Index(text, "<boot dev=") {
+				t.Errorf("Tinkerbell %s, step %d: it doesn't start from %s:\n%s", version, i, step.from, text)
 			}
 		}
 	}

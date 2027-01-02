@@ -67,7 +67,8 @@ that, `apply` makes two things on the host:
 - **A power control.** It is one of your own services in systemd, `nautikon-<site>-power`. It needs no root, goes on when you log
   out, and starts with the host. It listens only on the host's address in the machines' network, at port 8623, knows only
   the clusters' machines, and answers only the management cluster. Who switched what is in its log:
-  `journalctl --user --unit nautikon-<site>-power`.
+  `journalctl --user --unit nautikon-<site>-power`. A machine starts from its disk, and from the network only once when the
+  management cluster wants to install it.
 - **The machines of the management cluster,** which are off and empty until the next part of nautikon is there. What such a
   machine says while it starts is in `machines/<name>/console.log` in the folder `host.images`.
 

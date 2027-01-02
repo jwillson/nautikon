@@ -1,15 +1,24 @@
 package power
 
 import (
+	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jwillson/nautikon/internal/libvirt"
 	"github.com/jwillson/nautikon/internal/libvirt/virttest"
+	"github.com/jwillson/nautikon/internal/run"
 )
 
 const (
@@ -23,12 +32,13 @@ const (
 )
 
 func machine(name, uuid string) string {
-	return "<domain type='test'><name>" + name + "</name><uuid>" + uuid + "</uuid><memory>1</memory><os><type>hvm</type></os></domain>"
+	return "<domain type='test'><name>" + name + "</name><uuid>" + uuid + "</uuid><memory>1</memory><os><type>hvm</type><boot dev='hd'/><boot dev='network'/></os></domain>"
 }
 
 // world is a host with machines of the site and of somebody else.
 type world struct {
 	*testing.T
+	Config
 	virsh *virttest.Libvirt
 	log   strings.Builder
 	all   http.Handler
@@ -37,11 +47,12 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	w := &world{T: t, virsh: virttest.New(t,
 		machine("storage-0", id0), machine("platform-0", id1), machine("somebody-elses", id2), machine("storage-1", id3))}
-	w.all = New(Config{
+	w.Config = Config{
 		Password: Hash(password), From: []string{"192.0.2.41", "192.0.2.42"}, UUID: "00000000-0000-8000-8000-000000000001",
 		// The site's storage-1 is another machine, and platform-1 isn't there yet.
 		Machines: map[string]string{"storage-0": id0, "platform-0": id1, "storage-1": "00000000-0000-4000-8000-000000000011", "platform-1": "00000000-0000-4000-8000-000000000012"},
-	}, libvirt.Host{Run: w.virsh.Run}, &w.log)
+	}
+	w.all = New(w.Config, libvirt.Host{Run: w.virsh.Run}, &w.log)
 	return w
 }
 
@@ -103,7 +114,7 @@ func TestSwitching(t *testing.T) {
 		}
 		var commands []string
 		for _, call := range w.virsh.Calls {
-			if command, uuid, _ := strings.Cut(call, " "); uuid == id0 && command != "domstate" {
+			if command, uuid, _ := strings.Cut(call, " "); uuid == id0 && command != "domstate" || command == "define" {
 				commands = append(commands, command)
 			}
 		}
@@ -163,7 +174,7 @@ func TestItKnowsOnlyTheSitesMachines(t *testing.T) {
 		if got := w.reset(name, "ForceOff"); got != 404 {
 			t.Errorf("switching %s: got %d", name, got)
 		}
-		if got := w.ask("PATCH", "/redfish/v1/Systems/"+name, `{"Boot": {"BootSourceOverrideTarget": "Pxe"}}`).Code; got != 404 {
+		if got := w.ask("PATCH", "/redfish/v1/Systems/"+name, `{"Boot": {"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Pxe"}}`).Code; got != 404 {
 			t.Errorf("PATCH %s: got %d", name, got)
 		}
 	}
@@ -197,7 +208,7 @@ func TestWhoMaySwitch(t *testing.T) {
 			if got := w.ask("POST", "/redfish/v1/Systems/storage-0/Actions/ComputerSystem.Reset", `{"ResetType": "ForceOff"}`, test.change).Code; got != test.want {
 				t.Errorf("%s: switching gives %d, want %d", test.who, got, test.want)
 			}
-			answer := w.ask("PATCH", "/redfish/v1/Systems/storage-0", `{"Boot": {"BootSourceOverrideTarget": "Pxe"}}`, test.change)
+			answer := w.ask("PATCH", "/redfish/v1/Systems/storage-0", `{"Boot": {"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Pxe"}}`, test.change)
 			if answer.Code != test.want {
 				t.Errorf("%s: the start from the network gives %d, want %d", test.who, answer.Code, test.want)
 			}
@@ -219,31 +230,211 @@ func TestWhoMaySwitch(t *testing.T) {
 	}
 }
 
-// The machines always try the network first, so there is nothing to change.
+// A machine starts from its disk, except once if the management cluster wants to install it.
 func TestStartingFromTheNetwork(t *testing.T) {
 	w := newWorld(t)
-	if got := w.ask("GET", "/redfish/v1/Systems/storage-0", "").Body.String(); !strings.Contains(got, `"BootSourceOverrideTarget":"Pxe"`) {
-		t.Errorf("got %s", got)
+	// next is from where storage-0 starts when it is turned on, and now is from where it did.
+	first := func(options ...string) string {
+		t.Helper()
+		_, text, _ := strings.Cut(w.virsh.Ask(t, append([]string{"dumpxml", id0}, options...)...), "<boot dev='")
+		device, _, _ := strings.Cut(text, "'")
+		return device
 	}
-	for text, want := range map[string]int{
-		`{"Boot": {"BootSourceOverrideEnabled": "Once", "BootSourceOverrideMode": "UEFI", "BootSourceOverrideTarget": "Pxe"}}`: 204,
-		`{"Boot": {"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Pxe"}}`:                                   204,
-		`{"Boot": {"BootSourceOverrideEnabled": "Once", "BootSourceOverrideMode": "UEFI", "BootSourceOverrideTarget": "Hdd"}}`: 400,
-		`{"Boot": {"BootSourceOverrideMode": "Legacy", "BootSourceOverrideTarget": "Pxe"}}`:                                    400,
-		`{"AssetTag": "x"}`: 400,
-		`nonsense`:          400,
-	} {
-		if got := w.ask("PATCH", "/redfish/v1/Systems/storage-0", text).Code; got != want {
-			t.Errorf("%s: got %d, want %d", text, got, want)
+	want := func(what, next, now string) {
+		t.Helper()
+		if got := first("--inactive"); got != next {
+			t.Errorf("%s: next time it starts from %s", what, got)
 		}
+		if got := first(); got != now {
+			t.Errorf("%s: now it has started from %s", what, got)
+		}
+		said := w.ask("GET", "/redfish/v1/Systems/storage-0", "").Body.String()
+		if tells := strings.Contains(said, `"BootSourceOverrideEnabled":"Once","BootSourceOverrideMode":"UEFI","BootSourceOverrideTarget":"Pxe"`); tells != (next == "network") {
+			t.Errorf("%s: it says %s", what, said)
+		}
+	}
+	boot := func(text string) int {
+		t.Helper()
+		return w.ask("PATCH", "/redfish/v1/Systems/storage-0", `{"Boot": {`+text+`}}`).Code
+	}
+	const once = `"BootSourceOverrideEnabled": "Once", "BootSourceOverrideMode": "UEFI", "BootSourceOverrideTarget": "Pxe"`
+	want("before", "hd", "hd")
+	for _, kind := range []string{"ForceRestart", "PowerCycle", "On"} {
+		now := "hd"
+		if kind == "On" {
+			w.reset("storage-0", "ForceOff")
+			now = "network" // what is off has no other order than that of the next time
+		}
+		if got := boot(once); got != 204 {
+			t.Errorf("%s: got %d", kind, got)
+		}
+		want("before "+kind, "network", now)
+		if got := w.reset("storage-0", kind); got != 204 {
+			t.Errorf("%s: got %d", kind, got)
+		}
+		want("after "+kind, "hd", "network")
+		w.reset("storage-0", "PowerCycle")
+		want("after the start that follows "+kind, "hd", "hd")
+	}
+	// It doesn't count as a start if the machine is on already.
+	boot(once)
+	w.reset("storage-0", "On")
+	want("while it is on", "network", "hd")
+	for _, text := range []string{
+		`"BootSourceOverrideEnabled": "Disabled"`, `"BootSourceOverrideTarget": "None"`,
+		`"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Hdd"`, `"BootSourceOverrideEnabled": "Continuous", "BootSourceOverrideMode": "UEFI", "BootSourceOverrideTarget": "Hdd"`,
+	} {
+		if got := boot(`"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Pxe"`); got != 204 {
+			t.Errorf("got %d", got)
+		}
+		if got := boot(text); got != 204 {
+			t.Errorf("%s: got %d", text, got)
+		}
+		want(text, "hd", "hd")
+	}
+	for _, text := range []string{
+		`"BootSourceOverrideEnabled": "Continuous", "BootSourceOverrideMode": "UEFI", "BootSourceOverrideTarget": "Pxe"`, // it would be installed again and again
+		`"BootSourceOverrideEnabled": "Once", "BootSourceOverrideMode": "Legacy", "BootSourceOverrideTarget": "Pxe"`,
+		`"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Cd"`,
+		``,
+	} {
+		if got := boot(text); got != 400 {
+			t.Errorf("%s: got %d", text, got)
+		}
+	}
+	for _, text := range []string{`{"AssetTag": "x"}`, `nonsense`} {
+		if got := w.ask("PATCH", "/redfish/v1/Systems/storage-0", text).Code; got != 400 {
+			t.Errorf("%s: got %d", text, got)
+		}
+	}
+	want("after all that", "hd", "hd")
+	if !strings.Contains(w.log.String(), "192.0.2.41 lets storage-0 start from the network once\n") {
+		t.Errorf("the log says\n%s", w.log.String())
+	}
+}
+
+// Whoever sends it may be gone for good, and the others must not wait for the rest.
+func TestAnUnfinishedRequest(t *testing.T) {
+	w := newWorld(t)
+	for method, path := range map[string]string{"PATCH": "/redfish/v1/Systems/storage-0", "POST": "/redfish/v1/Systems/storage-0/Actions/ComputerSystem.Reset"} {
+		text, unfinished := io.Pipe()
+		var clients sync.WaitGroup
+		clients.Go(func() { w.ask(method, path, "", func(r *http.Request) { r.Body = text }) })
+		if _, err := io.WriteString(unfinished, "{"); err != nil { // it returns when this has been read
+			t.Fatal(err)
+		}
+		answered := make(chan struct{})
+		clients.Go(func() {
+			w.reset("platform-0", "PowerCycle")
+			close(answered)
+		})
+		select {
+		case <-answered:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: nobody else gets an answer", method)
+		}
+		if err := unfinished.Close(); err != nil {
+			t.Error(err)
+		}
+		clients.Wait()
+	}
+}
+
+// Tinkerbell's client doesn't wait for long, and a machine must not stay off because of that.
+func TestAClientThatGoesAway(t *testing.T) {
+	for _, command := range []string{"destroy", "start"} {
+		w := newWorld(t)
+		ctx, goAway := context.WithCancel(t.Context())
+		w.all = New(w.Config, libvirt.Host{Run: func(ctx context.Context, c run.Cmd) error {
+			if slices.Contains(c.Args, command) {
+				defer goAway()
+			}
+			return w.virsh.Run(ctx, c)
+		}}, &w.log)
+		w.ask("PATCH", "/redfish/v1/Systems/storage-0", `{"Boot": {"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Pxe"}}`)
+		w.ask("POST", "/redfish/v1/Systems/storage-0/Actions/ComputerSystem.Reset", `{"ResetType": "PowerCycle"}`, func(r *http.Request) { *r = *r.WithContext(ctx) })
+		now, next := w.virsh.Ask(t, "dumpxml", id0), w.virsh.Ask(t, "dumpxml", "--inactive", id0)
+		if w.state("storage-0") != "On" || !strings.Contains(now, "<boot dev='network'/>\n    <boot dev='hd'/>") || !strings.Contains(next, "<boot dev='hd'/>\n    <boot dev='network'/>") {
+			t.Errorf("it went away after %s: now it is\n%s\nand next time\n%s", command, now, next)
+		}
+	}
+}
+
+// systemd ends the power control when its settings change, and a machine must not stay off.
+func TestItEndsWhatItHasBegun(t *testing.T) {
+	w := newWorld(t)
+	server := httptest.NewTLSServer(nil)
+	server.Close()
+	key, err := x509.MarshalPKCS8PrivateKey(server.TLS.Certificates[0].PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Certificate = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.TLS.Certificates[0].Certificate[0]})) +
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
+	w.From = []string{"127.0.0.1"}
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	host := libvirt.Host{Run: func(ctx context.Context, c run.Cmd) error {
+		err := w.virsh.Run(ctx, c)
+		if slices.Contains(c.Args, "destroy") {
+			stop()
+			time.Sleep(100 * time.Millisecond)
+		}
+		return err
+	}}
+	var client sync.WaitGroup
+	client.Go(func() {
+		r, err := http.NewRequestWithContext(t.Context(), "POST", "https://"+listener.Addr().String()+"/redfish/v1/Systems/storage-0/Actions/ComputerSystem.Reset", strings.NewReader(`{"ResetType": "PowerCycle"}`))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		r.SetBasicAuth("nautikon", password)
+		if answer, err := server.Client().Do(r); err == nil {
+			_ = answer.Body.Close() //nolint:errcheck // whether it hears of it doesn't matter
+		}
+	})
+	if err := Serve(ctx, listener, w.Config, host, io.Discard); err != nil {
+		t.Error(err)
+	}
+	if running := w.virsh.Ask(t, "list", "--uuid"); !strings.Contains(running, id0) {
+		t.Error("the machine is off, and nobody will start it")
+	}
+	client.Wait()
+}
+
+// Then it has started all the same, and a client that heard of an error would start it again.
+func TestAnOrderThatDoesNotChangeBack(t *testing.T) {
+	w := newWorld(t)
+	w.all = New(w.Config, libvirt.Host{Run: func(ctx context.Context, c run.Cmd) error {
+		if slices.Contains(c.Args, "--inactive") {
+			return errors.New("no answer")
+		}
+		return w.virsh.Run(ctx, c)
+	}}, &w.log)
+	if got := w.reset("storage-0", "PowerCycle"); got != 204 {
+		t.Errorf("got %d", got)
+	}
+	if !strings.Contains(w.log.String(), "storage-0 may start from the network once more: no answer") {
+		t.Errorf("the log says\n%s", w.log.String())
 	}
 }
 
 func TestALibvirtThatFails(t *testing.T) {
 	w := newWorld(t)
 	w.virsh.Broken = "the host has no memory"
-	answer := w.ask("POST", "/redfish/v1/Systems/platform-0/Actions/ComputerSystem.Reset", `{"ResetType": "ForceOff"}`)
-	if answer.Code != 500 || !strings.Contains(answer.Body.String(), "the host has no memory") || !strings.Contains(w.log.String(), "the host has no memory") {
-		t.Errorf("got %d, %s, and the log says\n%s", answer.Code, answer.Body, w.log.String())
+	for _, answer := range []*httptest.ResponseRecorder{
+		w.ask("POST", "/redfish/v1/Systems/platform-0/Actions/ComputerSystem.Reset", `{"ResetType": "ForceOff"}`),
+		w.ask("PATCH", "/redfish/v1/Systems/platform-0", `{"Boot": {"BootSourceOverrideEnabled": "Once", "BootSourceOverrideTarget": "Pxe"}}`),
+	} {
+		if answer.Code != 500 || !strings.Contains(answer.Body.String(), "the host has no memory") {
+			t.Errorf("got %d, %s", answer.Code, answer.Body)
+		}
+	}
+	if got := strings.Count(w.log.String(), "the host has no memory"); got != 2 {
+		t.Errorf("the log says\n%s", w.log.String())
 	}
 }

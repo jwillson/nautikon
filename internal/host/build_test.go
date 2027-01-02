@@ -475,7 +475,7 @@ func TestTheMachineOfACluster(t *testing.T) {
 	dir := filepath.Join(w.Site.Host.Images, "machines", "management-0")
 	definition := w.Virsh.Ask(t, "dumpxml", "management-0")
 	w.want(definition, nil,
-		"<vcpu placement='static'>4</vcpu>", "<memory unit='KiB'>8388608</memory>", "<boot dev='network'/>",
+		"<vcpu placement='static'>4</vcpu>", "<memory unit='KiB'>8388608</memory>", "<boot dev='hd'/>\n    <boot dev='network'/>",
 		"<source file='"+dir+"/system.qcow2'/>", "<log file='"+dir+"/console.log' append='on'/>", "<source network='example'/>")
 	if strings.Count(definition, "<disk ") != 1 || strings.Count(definition, "<interface ") != 1 {
 		t.Errorf("got %s", definition)

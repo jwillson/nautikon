@@ -48,10 +48,12 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get -qq update && apt-get -qq i
 RUN cp /usr/sbin/chronyd /opt/chronyd && mkdir /etc/systemd/system/chrony.service.d \
  && printf '[Unit]\nConditionVirtualization=\n[Service]\nExecStart=\nExecStart=!/opt/chronyd -n -x -F 1\n' >/etc/systemd/system/chrony.service.d/test.conf
 # This is for the site's host, whose virtual machines are files here: the name is the UUID, and the text says on or off.
+# With a file /run/slow, a machine needs a second to go off.
 # Only root gets a systemd of its own, because each one needs many inotify instances.
 RUN printf '%s\n' '#!/bin/bash' 'mkdir -p /run/virtual; cd /run/virtual' 'case "$3 $4" in' \
     '"list --all") ls;;' '"list --uuid") grep -lx on * || true;;' 'domstate*) sed "s/on/running/; s/off/shut off/" "$4";;' \
-    'start*) echo on >"$4";;' 'destroy*|shutdown*) echo off >"$4";;' 'esac' >/usr/local/bin/virsh && chmod +x /usr/local/bin/virsh \
+    'start*) echo on >"$4";;' 'destroy*|shutdown*) echo off >"$4"; if [ -e /run/slow ]; then sleep 1; fi;;' \
+    'dumpxml*) echo "<boot dev='\''hd'\''/><boot dev='\''network'\''/>";;' 'esac' >/usr/local/bin/virsh && chmod +x /usr/local/bin/virsh \
  && sed -i /pam_systemd/d /etc/pam.d/common-session \
  && mkdir -p /etc/systemd/system/user@.service.d && printf '[Service]\nNetworkNamespacePath=/run/netns/host\n' >/etc/systemd/system/user@.service.d/test.conf
 # cloud-init has nothing to do here, and says so.

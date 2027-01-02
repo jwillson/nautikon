@@ -227,8 +227,8 @@ func (h realHost) watchdog(knows bool, what string) {
 	h.in(behind, "for i in {1..120}; do page=$(curl --silent --show-error --fail http://192.0.2.1:9095/); if "+not+"grep --quiet --fixed-strings "+program.Quote(what)+` <<<"$page"; then exit; fi; sleep 1; done; echo "the watchdog says: $page"; exit 1`)
 }
 
-// switches turns the management cluster's machine on, as Tinkerbell does, and off again. Nobody
-// has something for it to start yet, neither the network nor its disk.
+// switches turns the management cluster's machine on and off, as Tinkerbell does. Its disk is
+// empty, and nobody in the network has something for it, so it says what it tries.
 func (h realHost) switches() {
 	h.Helper()
 	secret, err := secrets.ForPower(h.folder+"/secrets", h.site())
@@ -236,22 +236,40 @@ func (h realHost) switches() {
 		h.Fatal(err)
 	}
 	login := "nautikon:" + secret.Password
-	reset := func(kind string) {
+	ask := func(method, path, text string) {
 		h.Helper()
 		h.in(behind, "ip address flush dev card; ip address add 192.0.2.41/24 dev card\n"+
-			"curl --silent --show-error --fail --user "+login+" --cacert "+h.folder+"/secrets/site/management/bmc-ca.crt --data '{\"ResetType\": \""+kind+"\"}' "+
-			"https://192.0.2.2:8623/redfish/v1/Systems/management-0/Actions/ComputerSystem.Reset")
+			"curl --silent --show-error --fail --user "+login+" --cacert "+h.folder+"/secrets/site/management/bmc-ca.crt --request "+method+" --data "+program.Quote(text)+
+			" https://192.0.2.2:8623/redfish/v1/Systems/management-0"+path)
 	}
-	reset("On")
-	said := h.must("bash", "-c", `cd /srv/nautikon/machines/management-0
-for i in {1..180}; do if grep -a -q 'No bootable' console.log; then break; fi; sleep 1; done
-tr -d '\0\r' <console.log | sed 's/\x1b\[[0-9;]*[A-Za-z]//g'`)
-	if !strings.Contains(said, "PXE over IPv4") || strings.Contains(said, "PXE over IPv6") || !strings.Contains(said, "No bootable") {
-		h.Errorf("management-0 says\n%s", said)
+	const reset = "/Actions/ComputerSystem.Reset"
+	log := "/srv/nautikon/machines/management-0/console.log"
+	// tries returns what it tries before the network.
+	tries := func() string {
+		h.Helper()
+		if err := os.Truncate(log, 0); err != nil {
+			h.Fatal(err)
+		}
+		ask("POST", reset, `{"ResetType": "On"}`)
+		said := h.must("bash", "-c", "for i in {1..60}; do if grep -a -q 'PXE over IPv4' "+log+`; then break; fi; sleep 1; done
+tr -d '\0\r' <`+log+` | sed 's/\x1b\[[0-9;]*[A-Za-z]//g'`)
+		ask("POST", reset, `{"ResetType": "ForceOff"}`)
+		if state := h.must("virsh", "--connect", "qemu:///system", "domstate", "management-0"); !strings.Contains(state, "shut off") {
+			h.Errorf("management-0 is %s", state)
+		}
+		before, _, network := strings.Cut(said, "PXE over IPv4")
+		if !network {
+			h.Errorf("management-0 doesn't ask the network:\n%s", said)
+		}
+		h.Logf("before the network, management-0 says\n%s", before)
+		return before
 	}
-	reset("ForceOff")
-	if state := h.must("virsh", "--connect", "qemu:///system", "domstate", "management-0"); !strings.Contains(state, "shut off") {
-		h.Errorf("management-0 is %s", state)
+	ask("PATCH", "", `{"Boot": {"BootSourceOverrideEnabled": "Once", "BootSourceOverrideMode": "UEFI", "BootSourceOverrideTarget": "Pxe"}}`)
+	if said := tries(); strings.Contains(said, "failed to load") {
+		h.Errorf("to be installed, management-0 first tries something else than the network:\n%s", said)
+	}
+	if said := tries(); !strings.Contains(said, "failed to load") {
+		h.Errorf("management-0 doesn't try its disk before the network:\n%s", said)
 	}
 }
 
