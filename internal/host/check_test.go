@@ -158,13 +158,13 @@ func TestExamineNamesWhatHelps(t *testing.T) {
 		"nothing, with an image that ktistes has built": {
 			func(w *world) {
 				w.Program = "ktistes"
-				w.built("v1.38.0", "1.38.0")
+				w.built("1.38.0", w.t.TempDir())
 			}, nil,
 		},
 		"an image with the site's version": {
 			func(w *world) {
 				w.Program = "ktistes"
-				w.built("v1.37.4", "1.37.4")
+				w.built("1.37.4", w.t.TempDir())
 			},
 			[]string{"ktistes: not found"},
 		},

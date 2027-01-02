@@ -34,7 +34,7 @@ func example(t *testing.T, oldnew ...string) *site.Site {
 func release(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform", "node-image"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +89,6 @@ func TestVariables(t *testing.T) {
 		"SITE_NETWORK":         "192.0.2.0/24",
 		"SITE_STORAGE_NETWORK": "198.51.100.0/24",
 		"SITE_GIT_URL":         "ssh://git@192.0.2.1/srv/git/gitops.git",
-		"SITE_IMAGES_URL":      "http://192.0.2.1:8088",
 		"SITE_ALERTS_URL":      "http://192.0.2.1:9095",
 		"SITE_NTFY_URL":        "http://192.0.2.12:2586",
 		"SITE_NTFY_PREFIX":     "example",
@@ -177,11 +176,11 @@ func TestThePhonesKeepTheirTopics(t *testing.T) {
 func TestServicesThatTheSiteHas(t *testing.T) {
 	s := example(t)
 	s.Services.Gateway = site.Address{}
-	s.Services.Existing = map[site.Service]string{"images": "http://images.example.org/nautikon/", "alerts": "https://alerts.example.org"}
+	s.Services.Existing = map[site.Service]string{"git": "ssh://git@git.example.org/a", "alerts": "https://alerts.example.org/ntfy/"}
 	want := map[string]string{
-		"SITE_IMAGES_URL": "http://images.example.org/nautikon", // the release adds the slash
-		"SITE_NTFY_URL":   "https://alerts.example.org",
-		"SITE_ALERTS_URL": "http://192.0.2.12:9095", // without a gateway, the keeper has the watchdog
+		"SITE_GIT_URL":    "ssh://git@git.example.org/a",
+		"SITE_NTFY_URL":   "https://alerts.example.org/ntfy", // the release adds the slash
+		"SITE_ALERTS_URL": "http://192.0.2.12:9095",          // without a gateway, the keeper has the watchdog
 		"SITE_UNSEAL_URL": "https://192.0.2.12:8200",
 	}
 	got := Variables(s)
@@ -212,6 +211,7 @@ func TestWriteCopiesTheReleaseAndAddsTheSite(t *testing.T) {
 	in := map[string]string{
 		"clusters/platform/site.yaml": "a: 1\n",
 		"platform/dns/zone.yaml":      "zone: ${SITE_ZONE}\n",
+		"node-image/packages":         "nfs-common\n", // what ktistes adds to the image of the machines
 	}
 	from := release(t, in)
 	// Not a part of the release: another site's values, and git's own files.
@@ -235,7 +235,7 @@ func TestWriteCopiesTheReleaseAndAddsTheSite(t *testing.T) {
 		}
 	}
 	want := []string{"clusters/management/seed/gitrepository.yaml", "clusters/platform/seed/gitrepository.yaml",
-		"clusters/platform/site.yaml", "clusters/storage/seed/gitrepository.yaml", "own/platform/kustomization.yaml", "platform/dns/zone.yaml", "site/kustomization.yaml",
+		"clusters/platform/site.yaml", "clusters/storage/seed/gitrepository.yaml", "node-image/packages", "own/platform/kustomization.yaml", "platform/dns/zone.yaml", "site/kustomization.yaml",
 		"site/platform/admin.pub", "site/platform/diskpools.yaml", "site/platform/users.json", "site/site.yaml", "site/storage/tiers.yaml", "site/storage/volumes.yaml"}
 	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
 		t.Errorf("got %v, want %v", names, want)
@@ -332,9 +332,15 @@ func TestWriteNeverTouchesAFolderThatIsThere(t *testing.T) {
 }
 
 func TestAFolderThatIsNoRelease(t *testing.T) {
-	err := write(example(t), t.TempDir(), filepath.Join(t.TempDir(), "repository"))
-	if err == nil || !strings.Contains(err.Error(), "has no folder clusters, so it is not a release") {
-		t.Errorf("got %v", err)
+	for _, part := range []string{"clusters", "platform", "node-image", "clusters/storage"} {
+		from := release(t, nil)
+		if err := os.RemoveAll(filepath.Join(from, part)); err != nil {
+			t.Fatal(err)
+		}
+		err := write(example(t), from, filepath.Join(t.TempDir(), "repository"))
+		if err == nil || !strings.Contains(err.Error(), "has no folder "+part+", so it is not a release") {
+			t.Errorf("got %v", err)
+		}
 	}
 }
 
@@ -354,16 +360,16 @@ func TestALinkIsRefused(t *testing.T) {
 }
 
 func TestAScriptStaysExecutable(t *testing.T) {
-	from := release(t, map[string]string{"platform/gate.sh": "#!/bin/sh\n", "platform/a.yaml": "a: 1\n"})
-	if err := os.Chmod(filepath.Join(from, "platform", "gate.sh"), 0o700); err != nil {
+	from := release(t, map[string]string{"node-image/scripts/10.sh": "#!/bin/sh\n", "node-image/packages": "nfs-common\n"})
+	if err := os.Chmod(filepath.Join(from, "node-image", "scripts", "10.sh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	to := filepath.Join(t.TempDir(), "repository")
 	if err := write(example(t), from, to); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]bool{"gate.sh": true, "a.yaml": false} {
-		info, err := os.Stat(filepath.Join(to, "platform", name))
+	for name, want := range map[string]bool{"scripts/10.sh": true, "packages": false} {
+		info, err := os.Stat(filepath.Join(to, "node-image", name))
 		if err != nil {
 			t.Fatal(err)
 		}

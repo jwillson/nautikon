@@ -17,13 +17,18 @@ import (
 )
 
 // Image is the step that gets the image from which the clusters' machines start, and says in
-// i which one it is. If the site names none, nautikon has ktistes build it.
-func (h *Host) Image(i *image.Image) steps.Step {
+// i which one it is. If the site names none, nautikon has ktistes build it, with what the
+// release adds in a folder.
+func (h *Host) Image(with string, i *image.Image) steps.Step {
 	itsOwn := h.site.Image != ""
 	return steps.Step{
 		Name: "the image of the clusters' machines",
 		Missing: func(ctx context.Context) (string, error) {
-			found, err := h.image()
+			version, err := image.Version(h.site.Kubernetes, with)
+			if err != nil {
+				return "", err
+			}
+			found, err := h.image(version)
 			if err == nil && found.Disk == "" {
 				return "it is not there, and ktistes needs 5 to 10 minutes for it", nil
 			}
@@ -37,11 +42,15 @@ func (h *Host) Image(i *image.Image) steps.Step {
 			return "", err
 		},
 		Make: func(ctx context.Context) error {
+			version, err := image.Version(h.site.Kubernetes, with)
+			if err != nil {
+				return err
+			}
 			// The machines make their file system as large as their disk, and a small image is
 			// written sooner. Cilium comes from the site's repository, and its images with it.
 			return h.system.Run(ctx, run.Cmd{Args: []string{
-				"ktistes", "build", "--k8s", strings.TrimPrefix(h.site.Kubernetes, "v"), "--ubuntu", "26.04", "--image-version", h.site.Kubernetes,
-				"--formats", image.Formats, "--disk-size", fmt.Sprintf("%dG", itsDisk), "--no-cilium-cli", "--force", "--output", h.built(),
+				"ktistes", "build", "--k8s", strings.TrimPrefix(h.site.Kubernetes, "v"), "--ubuntu", "26.04", "--image-version", version,
+				"--formats", image.Formats, "--disk-size", fmt.Sprintf("%dG", itsDisk), "--customize-dir", with, "--no-cilium-cli", "--force", "--output", h.built(),
 			}})
 		},
 	}
@@ -53,9 +62,9 @@ const itsDisk = 8
 // built is the folder for these images.
 func (h *Host) built() string { return filepath.Join(h.site.Host.Images, "image") }
 
-// image returns the image of the site's own, or the one that ktistes has built for its
-// version of Kubernetes. Without a name there is none yet.
-func (h *Host) image() (image.Image, error) {
+// image returns the image of the site's own, or one that ktistes has built for it, whose
+// version starts like this. Without a name there is none yet.
+func (h *Host) image(version string) (image.Image, error) {
 	if path := h.site.Image; path != "" {
 		i, err := image.Open(path)
 		if err == nil && i.Kubernetes != h.site.Kubernetes {
@@ -68,7 +77,7 @@ func (h *Host) image() (image.Image, error) {
 		return image.Image{}, err
 	}
 	for _, file := range files {
-		if strings.HasSuffix(file.Name(), "-"+h.site.Kubernetes+".qcow2") {
+		if strings.Contains(file.Name(), "-"+version) && strings.HasSuffix(file.Name(), ".qcow2") {
 			return image.Open(filepath.Join(h.built(), file.Name()))
 		}
 	}
@@ -78,7 +87,7 @@ func (h *Host) image() (image.Image, error) {
 // canStart says whether the clusters' machines have an image that fits on their disks, or can
 // get one.
 func (h *Host) canStart(ctx context.Context) error {
-	i, err := h.image()
+	i, err := h.image(h.site.Kubernetes + "-")
 	if h.site.Image == "" && (err != nil || i.Disk == "") {
 		if !h.system.Find("ktistes") {
 			return errors.New("ktistes: not found. Get it from https://github.com/jwillson/ktistes/releases, and ktistes doctor says what it needs here. Or build the image on another computer, and name it in the site file, as image")

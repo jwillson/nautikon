@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jwillson/nautikon/internal/cluster"
@@ -27,11 +28,11 @@ var installers = []string{"capt", "capi-bootstrap-kubeadm", "capi-control-plane-
 
 // image is the step that gets the image from which the clusters' machines start. Everything
 // that comes then starts from it.
-func (s Site) image(on []remote.Machine) steps.Step {
+func (s Site) image(now copied, on []remote.Machine) steps.Step {
 	var i image.Image
-	step := s.Host.Image(&i)
+	step := s.Host.Image(filepath.Join(now.files, repository.Machines), &i)
 	step.Then = func(context.Context) ([]steps.Step, error) {
-		temporary, err := s.temporary(i)
+		temporary, err := s.temporary(now, i)
 		return []steps.Step{s.offer(i, on), temporary}, err
 	}
 	return step
@@ -41,6 +42,10 @@ func (s Site) image(on []remote.Machine) steps.Step {
 // which is the first machine if there is one. On a server of the site's own, it only looks.
 func (s Site) offer(i image.Image, on []remote.Machine) steps.Step {
 	name := filepath.Base(i.Compressed)
+	if s.Runs("images") {
+		// So none takes the place of another one, from which Cluster API may install a machine.
+		name = strings.TrimSuffix(name, ".raw.gz") + "." + i.SHA256[:12] + ".raw.gz"
+	}
 	address := s.URL("images") + "/" + url.PathEscape(name)
 	if s.Runs("images") {
 		return step(service.Service{
@@ -83,7 +88,7 @@ func (s Site) offer(i image.Image, on []remote.Machine) steps.Step {
 // temporary is the step that makes the temporary cluster, and then what it takes to install
 // the management cluster. That is the same as what the management cluster has later, at
 // other addresses.
-func (s Site) temporary(i image.Image) (steps.Step, error) {
+func (s Site) temporary(now copied, i image.Image) (steps.Step, error) {
 	login, err := secrets.SSH(s.Secrets, s.Name, "login")
 	if err != nil {
 		return steps.Step{}, err
@@ -92,23 +97,14 @@ func (s Site) temporary(i image.Image) (steps.Step, error) {
 	if err != nil {
 		return steps.Step{}, err
 	}
-	server, err := s.remote()
-	if err != nil {
-		return steps.Step{}, err
-	}
 	kubeconfig := filepath.Join(s.Folder, "temporary.kubeconfig")
 	step := s.Host.Temporary(i.Disk, login, kubeconfig)
 	step.Then = func(ctx context.Context) ([]steps.Step, error) {
-		files := filepath.Join(s.Folder, "repository")
-		commit, err := server.Copy(ctx, files)
-		if err != nil {
-			return nil, err
-		}
 		return cluster.Cluster{
 			Name: step.Name, API: kube.API{Kubeconfig: kubeconfig, Kubectl: s.Host.File(host.Kubectl), Folder: s.Folder, Run: s.Host.Run}, Helm: s.Host.File(host.Helm),
-			Repository: files, Commit: commit, Of: "management", Services: installers, Variables: repository.TemporaryVariables(s.Site),
+			Repository: now.files, Commit: now.commit, Of: "management", Services: installers, Variables: repository.TemporaryVariables(s.Site),
 			Network: map[string]any{"k8sServiceHost": s.Temporary().API.String(), "k8sServicePort": 6443},
-			Key:     reader.Private, HostKey: server.HostKey,
+			Key:     reader.Private, HostKey: now.HostKey,
 		}.Steps(ctx)
 	}
 	return step, nil

@@ -18,8 +18,12 @@ import (
 	"github.com/jwillson/nautikon/internal/site"
 )
 
+// Machines is the folder of a release with what the machines need beside Kubernetes. ktistes
+// adds it to their image.
+const Machines = "node-image"
+
 // parts are the folders of a release. Anything else in it stays behind.
-var parts = []string{"clusters", "platform"}
+var parts = []string{"clusters", "platform", Machines}
 
 // Variables returns the values of the site, by the names that a release uses.
 // What the site doesn't have is not there.
@@ -32,7 +36,6 @@ func Variables(s *site.Site) map[string]string {
 		"SITE_NETWORK": s.Network.Machines.String(),
 
 		"SITE_GIT_URL":     s.URL("git"),
-		"SITE_IMAGES_URL":  s.URL("images"),
 		"SITE_UNSEAL_URL":  s.URL("unseal"),
 		"SITE_ALERTS_URL":  s.URL("watchdog"),
 		"SITE_NTFY_URL":    s.URL("alerts"),
@@ -103,7 +106,7 @@ func Write(s *site.Site, release string, secrets map[string][]byte, to string) (
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	folders := []string{"clusters", "platform"}
+	folders := slices.Clone(parts)
 	for _, c := range s.InOrder() {
 		folders = append(folders, "clusters/"+c.Name)
 	}

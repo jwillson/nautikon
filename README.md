@@ -75,9 +75,10 @@ that, `apply` makes these things on the host:
   management cluster wants to install it.
 - **The machines of the management cluster,** which are off and empty until the next part of nautikon is there. What such a
   machine says while it starts is in `machines/<name>/console.log` in the folder `host.images`.
-- **The image from which the clusters' machines start:** Ubuntu with Kubernetes, and nothing of the site. ktistes builds it,
-  which takes 5 to 10 minutes. To use one that it has built before or on another computer, name it in the site file as `image`.
-  The gateway hands it out. If the site has a server of its own for images, `apply` says which file to put there.
+- **The image from which the clusters' machines start:** Ubuntu with Kubernetes and what the release adds in its folder
+  `node-image/`, and nothing of the site. ktistes builds it, which takes 5 to 10 minutes. To use one from another computer,
+  build it there with `ktistes build --customize-dir node-image --formats qcow2,raw.gz`, and name it in the site file as
+  `image`. The gateway hands it out. If the site has a server of its own for images, `apply` says which file to put there.
 - **A temporary cluster,** which installs the management cluster and then goes. koptes makes it from the same image, as one
   virtual machine called `<site>-temporary`. Nobody has to choose its addresses, and `nautikon check` names them. It gets its
   network and Flux, and Flux brings what installs machines, all from the files of the management cluster in the site's
@@ -96,8 +97,9 @@ People outside need two things that nautikon can't do for the site, here with th
 
 ## A site's git repository
 
-`nautikon render --site site.yaml --release <folder> --to <new folder>` copies `clusters/` and `platform/` from a
-release and adds `site/`, which holds all the site's values as variables such as `${SITE_ZONE}`. Flux puts them in.
+`nautikon render --site site.yaml --release <folder> --to <new folder>` copies `clusters/`, `platform/` and
+`node-image/` from a release and adds `site/`, which holds all the site's values as variables such as `${SITE_ZONE}`. Flux
+puts them in.
 It also writes `clusters/<cluster>/seed/gitrepository.yaml`, which tells Flux where the repository is, and
 `own/platform/`, an empty place for what the site adds by itself. `render` refuses a release that needs a value the site
 file doesn't give, and never writes into a folder that exists.

@@ -216,9 +216,11 @@ How the temporary cluster (3e) works:
   commit. After that it belongs to the people of the site, and nautikon only reads it. It can also be on a git server of the
   site's own, whose host key is then in the site file, because nautikon and Flux trust nobody at first sight.
 - **Every node starts from an image that ktistes has built.** `image` in the site file names it, with its other files beside it.
-  Without `image`, nautikon has ktistes build one, for the site's version of Kubernetes. Its disk has only 8 GiB, because each
-  machine writes all of it when it is installed, and then makes its file system as large as its own disk. The gateway gives it
-  to these machines. On a server of the site's own, nautikon only looks whether the image is there.
+  Without `image`, nautikon has ktistes build one, with the site's version of Kubernetes and what the release adds in
+  `node-image/`. Another version or folder makes another image, and the gateway keeps each one under a name of its own,
+  because Cluster API may still install a machine from it. Its disk has only 8 GiB, because each machine writes all of it when
+  it is installed, and then makes its file system as large as its own disk. On a server of the site's own, nautikon only looks
+  whether the image is there.
 - **koptes makes the cluster** in the folder `temporary` in `host.images`: one machine, which is there for about an hour. It has
   the management cluster's ranges for pods and services, because these never leave a cluster. `nautikon doctor` counts no
   memory or room for it, because it is gone before the storage and the platform cluster need theirs.

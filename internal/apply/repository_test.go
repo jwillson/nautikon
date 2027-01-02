@@ -96,7 +96,7 @@ func TestTheSitesRepository(t *testing.T) {
 	if got, err := build(t.TempDir()); err == nil || !strings.Contains(err.Error(), "is not a release") {
 		t.Errorf("without clusters: %s, %v", got, err)
 	}
-	files := map[string]string{"platform/a/a.yaml": "a: ${SITE_ZONE}\n", "clusters/management/a.yaml": "a: 1\n", "clusters/storage/a.yaml": "a: 1\n", "clusters/platform/a.yaml": "a: 1\n"}
+	files := map[string]string{"platform/a/a.yaml": "a: ${SITE_ZONE}\n", "clusters/management/a.yaml": "a: 1\n", "clusters/storage/a.yaml": "a: 1\n", "clusters/platform/a.yaml": "a: 1\n", "node-image/packages": "nfs-common\n"}
 	// What reads the file could never start.
 	files["platform/a/kustomization.yaml"] = "resources: [../../site/platform/other.crt]\n"
 	if got, err := build(release(t, files)); err == nil || !strings.Contains(err.Error(), "Put them into "+folder+":\n  site/platform/other.crt") {

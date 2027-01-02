@@ -41,6 +41,7 @@ func smallRelease(t *testing.T) string {
 	t.Helper()
 	files := clustertest.Release(t)
 	files["platform/a/a.yaml"] = "zone: ${SITE_ZONE}\n"
+	files["node-image/packages"] = "nfs-common\n"
 	for _, name := range []string{"storage", "platform"} {
 		files["clusters/"+name+"/kustomization.yaml"] = clustertest.Kustomize + "[]}"
 	}
@@ -151,10 +152,16 @@ func TestApply(t *testing.T) {
 	if err := program.Run(t.Context(), program.Cmd{Args: []string{"qemu-img", "create", "-q", "-f", "qcow2", ubuntu, "3G"}}); err != nil {
 		t.Fatal(err)
 	}
-	node, err := image.Open(imagetest.New(t, built, "ktistes-ubuntu2604-k8s1.38-amd64-v1.38.0", "1.38.0"))
+	release := smallRelease(t)
+	version, err := image.Version("v1.38.0", filepath.Join(release, "node-image"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	node, err := image.Open(imagetest.New(t, built, "ktistes-ubuntu2604-k8s1.38-amd64-"+version, "1.38.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	version += "." + node.SHA256[:12] // on the gateway
 	for _, d := range []host.Download{host.OpenBao, host.Ntfy, host.Kubectl, host.Helm} {
 		if err := os.Symlink(hosttest.Program(t, d), h.File(d)); err != nil {
 			t.Fatal(err)
@@ -189,11 +196,12 @@ func TestApply(t *testing.T) {
 	}
 
 	app := App{Host: system, Program: remotetest.Program(t)}
-	stdout, stderr, code := applyTo(t, w, app, folder, "--release", smallRelease(t))
+	stdout, stderr, code := applyTo(t, w, app, folder, "--release", release)
 	if code != 0 {
 		t.Fatalf("%s\n%s", stdout, stderr)
 	}
 	stdout = strings.ReplaceAll(regexp.MustCompile(`, in \d+m?\d*s`).ReplaceAllString(stdout, ""), w.Site.Host.Images, "FOLDER")
+	stdout = strings.ReplaceAll(stdout, version, "VERSION")
 	const want = `missing  the network example: it is not there
 made     the network example
 ok       kubectl 1.38.0
@@ -243,7 +251,7 @@ made     the machine management-1
 missing  the machine management-2: it is not there
 made     the machine management-2
 ok       the image of the clusters' machines
-missing  the clusters' image on example-gateway: /srv/images/ktistes-ubuntu2604-k8s1.38-amd64-v1.38.0.raw.gz is not there, or not as it has to be
+missing  the clusters' image on example-gateway: /srv/images/ktistes-ubuntu2604-k8s1.38-amd64-VERSION.raw.gz is not there, or not as it has to be
 made     the clusters' image on example-gateway
 missing  the temporary cluster: it is not there
 made     the temporary cluster
@@ -288,7 +296,7 @@ ok       tinkerbell on the temporary cluster
 	}
 
 	// The clusters' machines get their image over the network.
-	if got, err := gateway.In(t.Context(), remotetest.Behind, "ip address add 192.0.2.41/24 dev card; curl --silent --fail http://192.0.2.1:8088/"+filepath.Base(node.Compressed)+" | sha256sum"); err != nil || !strings.HasPrefix(got, node.SHA256) {
+	if got, err := gateway.In(t.Context(), remotetest.Behind, "ip address add 192.0.2.41/24 dev card; curl --silent --fail http://192.0.2.1:8088/ktistes-ubuntu2604-k8s1.38-amd64-"+version+".raw.gz | sha256sum"); err != nil || !strings.HasPrefix(got, node.SHA256) {
 		t.Errorf("they get %s, %v, and not %s", got, err, node.SHA256)
 	}
 	// The temporary cluster has addresses of its own, and may read the repository.

@@ -34,20 +34,19 @@ func TestSteps(t *testing.T) {
 		otherWatches = "watchdog on example-keeper\n"
 		control      = "the power control\n"
 		way          = "the way to the power control\n"
-		repository   = "the site's git repository\n"
-		management   = "the machine management-0\nthe machine management-1\nthe machine management-2\nthe image of the clusters' machines\n"
+		repository   = "the site's git repository\n" // what it says decides about the rest
 	)
 	for _, test := range []struct {
 		name     string
 		old, new string
 		want     string
 	}{
-		{"both", "", "", network + "Ubuntu 26.04\nOpenBao 2.7.4\nntfy 2.41.0\n" + itsMachine + itsServices + other + otherUnseal + otherAlerts + control + way + repository + management},
-		{"no gateway", gateway, "  existing: {" + itsOwn + "}\n", network + "Ubuntu 26.04\nOpenBao 2.7.4\nntfy 2.41.0\n" + other + otherUnseal + otherAlerts + otherWatches + control + way + repository + management},
-		{"no keeper", keeper, "  existing: {" + own + "}\n", network + "Ubuntu 26.04\n" + itsMachine + itsServices + control + way + repository + management},
-		{"only unsealing", keeper, keeper + "  existing: {alerts: 'https://alerts.example.org'}\n", network + "Ubuntu 26.04\nOpenBao 2.7.4\n" + itsMachine + itsServices + other + otherUnseal + control + way + repository + management},
-		{"only alerts", keeper, keeper + "  existing: {unseal: 'https://unseal.example.org'}\n", network + "Ubuntu 26.04\nntfy 2.41.0\n" + itsMachine + itsServices + other + otherAlerts + control + way + repository + management},
-		{"nothing", gateway + keeper, "  existing: {" + itsOwn + ", " + own + ", watchdog: 'https://watchdog.example.org'}\n", network + control + repository + management},
+		{"both", "", "", network + "Ubuntu 26.04\nOpenBao 2.7.4\nntfy 2.41.0\n" + itsMachine + itsServices + other + otherUnseal + otherAlerts + control + way + repository},
+		{"no gateway", gateway, "  existing: {" + itsOwn + "}\n", network + "Ubuntu 26.04\nOpenBao 2.7.4\nntfy 2.41.0\n" + other + otherUnseal + otherAlerts + otherWatches + control + way + repository},
+		{"no keeper", keeper, "  existing: {" + own + "}\n", network + "Ubuntu 26.04\n" + itsMachine + itsServices + control + way + repository},
+		{"only unsealing", keeper, keeper + "  existing: {alerts: 'https://alerts.example.org'}\n", network + "Ubuntu 26.04\nOpenBao 2.7.4\n" + itsMachine + itsServices + other + otherUnseal + control + way + repository},
+		{"only alerts", keeper, keeper + "  existing: {unseal: 'https://unseal.example.org'}\n", network + "Ubuntu 26.04\nntfy 2.41.0\n" + itsMachine + itsServices + other + otherAlerts + control + way + repository},
+		{"nothing", gateway + keeper, "  existing: {" + itsOwn + ", " + own + ", watchdog: 'https://watchdog.example.org'}\n", network + control + repository},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			w := hosttest.New(t)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/jwillson/nautikon/internal/machines"
 	"github.com/jwillson/nautikon/internal/power"
 	"github.com/jwillson/nautikon/internal/remote"
+	"github.com/jwillson/nautikon/internal/repository"
 	"github.com/jwillson/nautikon/internal/secrets"
 	"github.com/jwillson/nautikon/internal/service"
 	"github.com/jwillson/nautikon/internal/site"
@@ -51,11 +53,31 @@ func (s Site) Steps() ([]steps.Step, error) {
 	if err != nil {
 		return nil, err
 	}
-	all = append(all, repository)
+	repository.Then = func(ctx context.Context) ([]steps.Step, error) { return s.clusters(ctx, on) }
+	return append(all, repository), nil
+}
+
+// clusters returns the steps for what the site's repository describes.
+func (s Site) clusters(ctx context.Context, on []remote.Machine) (all []steps.Step, err error) {
+	server, err := s.remote()
+	if err != nil {
+		return nil, err
+	}
+	now := copied{Remote: server, files: filepath.Join(s.Folder, "repository")}
+	if now.commit, err = server.Copy(ctx, now.files); err != nil {
+		return nil, err
+	}
 	for _, m := range s.Clusters.Management.Machines {
 		all = append(all, s.Host.Node(m, nil))
 	}
-	return append(all, s.image(on)), nil
+	return append(all, s.image(now, on)), nil
+}
+
+// copied is the site's repository as it was when nautikon got a copy of it.
+type copied struct {
+	repository.Remote
+	files  string // the folder
+	commit string
 }
 
 // services returns the steps for what has to run before the first cluster, and the machines

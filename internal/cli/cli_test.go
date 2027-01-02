@@ -98,7 +98,7 @@ func TestRenderWritesTheRepository(t *testing.T) {
 	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform", "node-image"} {
 		if err := os.MkdirAll(filepath.Join(release, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -118,7 +118,7 @@ func TestRenderSaysWhatIsStillMissing(t *testing.T) {
 	if err := os.WriteFile(path, site.Example, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform/a"} {
+	for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform/a", "node-image"} {
 		if err := os.MkdirAll(filepath.Join(release, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -206,7 +206,7 @@ func TestUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for release, text := range map[string]string{"old": "a: 1\n", "new": "a: 2\nb: ../../site/storage/san-ca.crt\n"} {
-		for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform"} {
+		for _, name := range []string{"clusters/management", "clusters/storage", "clusters/platform", "platform", "node-image"} {
 			if err := os.MkdirAll(filepath.Join(dir, release, name), 0o755); err != nil {
 				t.Fatal(err)
 			}

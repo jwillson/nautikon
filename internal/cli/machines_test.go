@@ -165,7 +165,8 @@ func (h realHost) works(commits string) {
 		h.Errorf("DNS says %q", got)
 	}
 	h.in(behind, "chronyd -Q -t 20 'server 192.0.2.1 iburst'")
-	h.in(behind, "curl --silent --show-error --fail --output /dev/null http://192.0.2.1:8088/node.raw.gz")
+	sum := h.must("sha256sum", h.folder+"/node.raw.gz")
+	h.in(behind, "curl --silent --show-error --fail --output /dev/null http://192.0.2.1:8088/node."+sum[:12]+".raw.gz")
 	h.in(behind, "curl --silent --show-error --fail --output /dev/null https://cloud-images.ubuntu.com/") // the rest of the world
 	git := "export GIT_SSH_COMMAND='ssh -i " + h.folder + "/admin -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'\n" +
 		"export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x\n" +

@@ -3,8 +3,10 @@ package image_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -125,5 +127,62 @@ func TestCheckEndsWithItsContext(t *testing.T) {
 	cancel(errors.New("enough"))
 	if err := i.Check(ctx); err == nil || !strings.Contains(err.Error(), "enough") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// Another folder makes another image. So none ever takes the place of one from which
+// machines start.
+func TestVersion(t *testing.T) {
+	folder := func(change func(dir string) error) string {
+		t.Helper()
+		dir := t.TempDir()
+		file := func(name, text string, mode os.FileMode) error {
+			return os.WriteFile(filepath.Join(dir, name), []byte(text), mode)
+		}
+		err := errors.Join(os.Mkdir(filepath.Join(dir, "files"), 0o755), file("packages", "nfs-common\n", 0o600), file("files/motd", "hello\n", 0o600), os.Symlink("nowhere", filepath.Join(dir, "files/link")))
+		if change != nil {
+			err = errors.Join(err, change(dir))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		version, err := image.Version("v1.38.0", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	first := folder(nil)
+	if !regexp.MustCompile(`^v1\.38\.0-[0-9a-f]{12}$`).MatchString(first) {
+		t.Errorf("got %s", first)
+	}
+	if again := folder(nil); again != first {
+		t.Errorf("first it is %s, and then %s", first, again)
+	}
+	different := map[string]string{first: "as it is"}
+	for name, change := range map[string]func(dir string) error{
+		"another text": func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, "packages"), []byte("nfs-common\nmdadm\n"), 0o600)
+		},
+		"another name": func(dir string) error {
+			return os.Rename(filepath.Join(dir, "files/motd"), filepath.Join(dir, "files/moon"))
+		},
+		"a program": func(dir string) error { return os.Chmod(filepath.Join(dir, "files/motd"), 0o700) },
+		"another link": func(dir string) error {
+			return errors.Join(os.Remove(filepath.Join(dir, "files/link")), os.Symlink("somewhere", filepath.Join(dir, "files/link")))
+		},
+		"one file fewer": func(dir string) error { return os.Remove(filepath.Join(dir, "files/motd")) },
+		"one file for two": func(dir string) error {
+			return os.Rename(filepath.Join(dir, "files/motd"), filepath.Join(dir, "packages"))
+		},
+	} {
+		version := folder(change)
+		if other, ok := different[version]; ok {
+			t.Errorf("%s: it has the same version as %s", name, other)
+		}
+		different[version] = name
+	}
+	if version, err := image.Version("v1.38.0", filepath.Join(t.TempDir(), "none")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("without a folder: got %s, %v", version, err)
 	}
 }
