@@ -27,7 +27,6 @@ type Site struct {
 		SSHKeys []string `yaml:"ssh_keys"`
 	} `yaml:"admin"`
 	Host struct {
-		SSH           string  `yaml:"ssh"`
 		Address       Address `yaml:"address"`
 		Images        string  `yaml:"images"`         // the folder for the machines' own disks
 		RDMAInterface string  `yaml:"rdma_interface"` // empty if there is none
@@ -41,9 +40,10 @@ type Site struct {
 			Fixed   Network `yaml:"fixed"`   // the zero value if no pod has a fixed address
 		} `yaml:"storage"`
 		Uplink struct {
-			Network Network `yaml:"network"` // the zero value if the site file has no uplink
-			Router  Address `yaml:"router"`  // the zero value if DHCP decides
-			Gateway Address `yaml:"gateway"` // the same
+			Interface string  `yaml:"interface"` // empty for the one that the host itself uses
+			Network   Network `yaml:"network"`   // the zero value if the site file has no uplink
+			Router    Address `yaml:"router"`    // the zero value if DHCP decides
+			Gateway   Address `yaml:"gateway"`   // the same
 		} `yaml:"uplink"`
 	} `yaml:"network"`
 	Services struct {
@@ -164,9 +164,21 @@ func (s *Site) InOrder() []NamedCluster {
 	}
 }
 
-// HostName returns the host's name, without the user who logs in.
-func (s *Site) HostName() string {
-	return s.Host.SSH[strings.LastIndex(s.Host.SSH, "@")+1:]
+// ServiceMachines returns the machines that nautikon makes for what has to run
+// before the first cluster. A site that has all of it gets none.
+func (s *Site) ServiceMachines() []Machine {
+	var machines []Machine
+	for _, m := range []Machine{
+		// The gateway also keeps the images of all other machines.
+		{Name: s.Name + "-gateway", Address: s.Services.Gateway, DataDiskGiB: 40},
+		{Name: s.Name + "-keeper", Address: s.Services.Keeper, DataDiskGiB: 20},
+	} {
+		if m.Address.IsValid() {
+			m.CPUs, m.MemoryGiB, m.SystemDiskGiB = 2, 2, 20
+			machines = append(machines, m)
+		}
+	}
+	return machines
 }
 
 const (

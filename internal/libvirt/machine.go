@@ -1,0 +1,181 @@
+package libvirt
+
+import (
+	"cmp"
+	"context"
+	"encoding/xml"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Machine is a virtual machine. virsh can confuse a name with the number of a
+// running machine, so nautikon always calls a machine by its UUID.
+type Machine struct {
+	Name    string
+	UUID    string
+	Running bool
+	Disks   []string // the host's files and devices that are its disks
+}
+
+// Machines returns all virtual machines of the host. A machine that is not
+// among them does not exist. No other answer means that, and no error does.
+func (h Host) Machines(ctx context.Context) ([]Machine, error) {
+	uuids, err := h.virsh(ctx, nil, "list", "--all", "--uuid")
+	if err != nil {
+		return nil, err
+	}
+	var machines []Machine
+	for _, uuid := range strings.Fields(uuids) {
+		text, err := h.virsh(ctx, nil, "dumpxml", uuid)
+		if err != nil {
+			return nil, err
+		}
+		var domain struct {
+			ID    string `xml:"id,attr"` // only a running machine has one
+			Name  string `xml:"name"`
+			Disks []struct {
+				Source struct {
+					File   string `xml:"file,attr"`
+					Device string `xml:"dev,attr"`
+				} `xml:"source"`
+			} `xml:"devices>disk"`
+		}
+		if err := xml.Unmarshal([]byte(text), &domain); err != nil {
+			return nil, fmt.Errorf("the definition of the machine %s: %w", uuid, err)
+		}
+		m := Machine{Name: domain.Name, UUID: uuid, Running: domain.ID != ""}
+		for _, disk := range domain.Disks {
+			if source := cmp.Or(disk.Source.File, disk.Source.Device); source != "" {
+				m.Disks = append(m.Disks, source)
+			}
+		}
+		machines = append(machines, m)
+	}
+	return machines, nil
+}
+
+// Spec is a machine that nautikon makes.
+type Spec struct {
+	Name   string
+	UUID   string
+	CPUs   int
+	Memory int    // GiB
+	Disks  []Disk // the machine starts from the first one
+	Seed   string // the path of the disk with the files for the first boot
+	Cards  []Card
+}
+
+// Disk is a disk of a machine.
+type Disk struct {
+	File   string // the path of a qcow2 file
+	Base   string // the path of another one, if the disk only holds what differs from it
+	Serial string // the machine finds the disk as /dev/disk/by-id/virtio- with this
+}
+
+// Card is a network card of a machine. One of its last three fields says where it
+// leads.
+type Card struct {
+	MAC     string
+	Network string // a network of libvirt
+	Bridge  string // a bridge of the host
+	Direct  string // a network card of the host, which both then use
+}
+
+// Define adds a machine, which is then off, and will start with the host. libvirt
+// refuses a name that another machine has.
+func (h Host) Define(ctx context.Context, s Spec) error {
+	text, err := render(s.xml())
+	if err != nil {
+		return err
+	}
+	if _, err = h.virsh(ctx, text, "define", "--validate", "/dev/stdin"); err != nil {
+		return err
+	}
+	_, err = h.virsh(ctx, nil, "autostart", s.UUID)
+	return err
+}
+
+// xml describes the machine. libvirt picks the firmware for UEFI, with Secure Boot
+// if the host has one.
+func (s Spec) xml() element {
+	devices := []any{}
+	letter := 'a'
+	add := func(file, format string, more ...any) {
+		devices = append(devices, el("disk", "type", "file", "device", "disk")(append([]any{
+			el("driver", "name", "qemu", "type", format, "discard", "unmap")(),
+			el("source", "file", file)(),
+			el("target", "dev", "vd"+string(letter), "bus", "virtio")(),
+		}, more...)...))
+		letter++
+	}
+	for _, d := range s.Disks {
+		more := []any{el("serial")(d.Serial)}
+		if d.Base != "" {
+			more = append(more, el("backingStore", "type", "file")(el("format", "type", "qcow2")(), el("source", "file", d.Base)(), el("backingStore")()))
+		}
+		add(d.File, "qcow2", more...)
+	}
+	// Not a CD: UEFI reads one while it starts, and that can take very long.
+	add(s.Seed, "raw", el("readonly")())
+	for _, c := range s.Cards {
+		kind, source := "network", el("source", "network", c.Network)()
+		switch {
+		case c.Bridge != "":
+			kind, source = "bridge", el("source", "bridge", c.Bridge)()
+		case c.Direct != "":
+			kind, source = "direct", el("source", "dev", c.Direct, "mode", "bridge")()
+		}
+		devices = append(devices, el("interface", "type", kind)(el("mac", "address", c.MAC)(), source, el("model", "type", "virtio")()))
+	}
+	devices = append(devices,
+		el("console", "type", "pty")(), // for virsh console
+		el("channel", "type", "unix")(el("target", "type", "virtio", "name", "org.qemu.guest_agent.0")()),
+		el("rng", "model", "virtio")(el("backend", "model", "random")("/dev/urandom")),
+	)
+	return el("domain", "type", "kvm")(
+		el("name")(s.Name),
+		el("uuid")(s.UUID),
+		el("memory", "unit", "GiB")(strconv.Itoa(s.Memory)),
+		el("vcpu")(strconv.Itoa(s.CPUs)),
+		el("os", "firmware", "efi")(
+			el("type", "arch", "x86_64", "machine", "q35")("hvm"),
+			el("boot", "dev", "hd")(),
+		),
+		el("features")(el("acpi")(), el("apic")()),
+		el("cpu", "mode", "host-passthrough")(),
+		el("clock", "offset", "utc")(
+			el("timer", "name", "rtc", "tickpolicy", "catchup")(),
+			el("timer", "name", "pit", "tickpolicy", "delay")(),
+			el("timer", "name", "hpet", "present", "no")(),
+		),
+		el("on_crash")("restart"),
+		el("devices")(devices...),
+	)
+}
+
+// Start turns a machine on.
+func (h Host) Start(ctx context.Context, uuid string) error {
+	_, err := h.virsh(ctx, nil, "start", uuid)
+	return err
+}
+
+// Stop turns a machine off at once, if it is on.
+func (h Host) Stop(ctx context.Context, uuid string) error {
+	state, err := h.virsh(ctx, nil, "domstate", uuid)
+	if err != nil || strings.TrimSpace(state) == "shut off" {
+		return err
+	}
+	_, err = h.virsh(ctx, nil, "destroy", uuid)
+	return err
+}
+
+// Remove turns a machine off at once and deletes it. Its disks stay.
+func (h Host) Remove(ctx context.Context, uuid string) error {
+	// One that is on would go on without a definition.
+	if err := h.Stop(ctx, uuid); err != nil {
+		return err
+	}
+	_, err := h.virsh(ctx, nil, "undefine", uuid, "--nvram", "--managed-save", "--snapshots-metadata")
+	return err
+}

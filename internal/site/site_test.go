@@ -75,6 +75,8 @@ func TestMistakes(t *testing.T) {
 		{"bad machine name", "name: storage-object-0", "name: Storage_0", 0, `"Storage_0" can't be a host name`},
 		{"long machine name", "name: storage-object-0", "name: " + strings.Repeat("a", 52), 0, "has more than 51 characters"},
 		{"same name twice", worker, "name: storage-object-0\n", 0, "storage-object-0 is already the name of a machine"},
+		{"name of a service machine", worker, "name: example-gateway\n", 0, "example-gateway is already the name of a machine"},
+		{"long site name", "name: example\n", "name: " + strings.Repeat("a", 56) + "\n", 0, "has more than 55 characters"},
 		{"private key", "- ssh-ed25519 ", "- -----BEGIN OPENSSH PRIVATE KEY----- ", 0, "this is not a public key"},
 
 		// Networks.
@@ -106,6 +108,7 @@ func TestMistakes(t *testing.T) {
 		{"uplink address elsewhere", "gateway: 203.0.113.37", "gateway: 192.0.2.37", 0, "192.0.2.37 is not in network.uplink.network, 203.0.113.0/24"},
 		{"gateway with the router's address", "gateway: 203.0.113.37", "gateway: 203.0.113.1", 0, "203.0.113.1 is already network.uplink.router"},
 		{"uplink without a network", "network: 203.0.113.0/24, ", "", 0, "network.uplink.network is missing"},
+		{"uplink through no interface", "uplink: {network", "uplink: {interface: a/b, network", 0, `"a/b" is not the name of a network interface`},
 		{"data disk on a control plane", "192.0.2.61, cpus: 4", "192.0.2.61, data_disk_gib: 40, cpus: 4", 0, "platform-0 has a data_disk_gib, and only workers have one"},
 
 		{"bad name of an address", "{s3: 192.0.2.89}", "{s_3: 192.0.2.89}", 0, `"s_3" can't be the name of an address`},
@@ -116,7 +119,7 @@ func TestMistakes(t *testing.T) {
 		{"half a range", "{first: 192.0.2.70, last: 192.0.2.79}", "{first: 192.0.2.70}", 0, "clusters.platform.load_balancers needs first and last"},
 		{"load balancers over a machine", "last: 192.0.2.79", "last: 192.0.2.81", -35, "192.0.2.81 is in clusters.platform.load_balancers, so something else could get it"},
 		{"served address outside its range", "{gateway: 192.0.2.70,", "{gateway: 192.0.2.69,", 0, "192.0.2.69 is not in clusters.platform.load_balancers"},
-		{"storage pods over a machine", "{first: 198.51.100.160,", "{first: 198.51.100.87,", 47, "198.51.100.87 is in network.storage.pods, so something else could get it"},
+		{"storage pods over a machine", "{first: 198.51.100.160,", "{first: 198.51.100.87,", 48, "198.51.100.87 is in network.storage.pods, so something else could get it"},
 		{"machine with a pod's fixed address", "storage_address: 198.51.100.65", "storage_address: 198.51.100.193", 0, "198.51.100.193 is in network.storage.fixed, so something else could get it"},
 		{"fixed addresses elsewhere", "fixed: 198.51.100.192/29", "fixed: 203.0.113.192/29", 0, "203.0.113.192/29 is not a part of network.storage.network, 198.51.100.0/24"},
 		{"fixed addresses over the pods", "fixed: 198.51.100.192/29", "fixed: 198.51.100.184/29", 0, "network.storage.fixed overlaps with network.storage.pods"},
@@ -221,7 +224,7 @@ const storageNetwork = `  storage:  # optional: a second network, only for stora
 // One change can make several things wrong.
 func TestMistakesThatComeTogether(t *testing.T) {
 	tests := []struct{ name, old, new, want string }{
-		{"no storage network", storageNetwork, "", `21: host.rdma_interface is there, and network.storage is missing
+		{"no storage network", storageNetwork, "", `20: host.rdma_interface is there, and network.storage is missing
 64: storage-block-0 has a storage_address, and network.storage is missing
 71: storage-file-0 has a storage_address, and network.storage is missing
 99: platform-worker-0 has a storage_address, and network.storage is missing`},
@@ -369,6 +372,31 @@ func TestASiteWithAllServicesNeedsNoMachineForThem(t *testing.T) {
 	text, _ = change(t, text, "    alerts: https", "    watchdog: https://watchdog.example.org\n    alerts: https")
 	if _, err := read(t, text); err != nil {
 		t.Error(err)
+	}
+}
+
+// nautikon makes only the machines that the site needs.
+func TestServiceMachines(t *testing.T) {
+	gateway, _ := change(t, string(Example), "  # What the site has already", "  existing: {unseal: 'https://unseal.example.org', alerts: 'https://alerts.example.org'}\n  # What the site has already")
+	gateway, _ = change(t, gateway, "  keeper: 192.0.2.12  #", "  #")
+	for text, want := range map[string]string{
+		string(Example): "example-gateway 192.0.2.1, example-keeper 192.0.2.12",
+		gateway:         "example-gateway 192.0.2.1",
+	} {
+		s, err := read(t, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, m := range s.ServiceMachines() {
+			got = append(got, m.Name+" "+m.Address.String())
+			if m.CPUs == 0 || m.MemoryGiB == 0 || m.SystemDiskGiB == 0 || m.DataDiskGiB == 0 {
+				t.Errorf("%s has no size: %+v", m.Name, m)
+			}
+		}
+		if strings.Join(got, ", ") != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
 	}
 }
 

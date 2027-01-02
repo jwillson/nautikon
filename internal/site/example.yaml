@@ -13,9 +13,8 @@ admin:
   ssh_keys:
     - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICeOTAUHd09ihGvavRve0oOCLmaOjApzeP89v7etgMOJ admin@example.org
 
-# The Linux host that runs all the virtual machines.
+# The Linux host that runs all the virtual machines. nautikon runs on it too.
 host:
-  ssh: admin@host.example.org
   address: 192.0.2.2  # its own address on the machines' network
   images: /var/lib/nautikon  # the folder for the machines' own disks
   rdma_interface: enp4s0  # optional: a network card that the machines share for storage, with SR-IOV
@@ -28,6 +27,7 @@ network:
     pods: {first: 198.51.100.160, last: 198.51.100.191}  # for pods that use it. Machines stay outside
     fixed: 198.51.100.192/29  # optional: for pods that always have the same address
   # The network the host is on today. Without router and gateway, its DHCP decides.
+  # optional: interface, the card or bridge that leads there, if the host itself uses another one.
   uplink: {network: 203.0.113.0/24, router: 203.0.113.1, gateway: 203.0.113.37}
 
 # What has to run before the first cluster. nautikon makes two machines for it.

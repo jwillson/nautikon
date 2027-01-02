@@ -28,6 +28,9 @@ var (
 // result may have 63.
 const longestName = 51
 
+// The names of the service machines are the site's with up to 8 characters more.
+const longestSite = 55
+
 // The file system of a tier has the label san- and its name, and XFS allows 12
 // characters.
 const longestTier = 8
@@ -108,6 +111,8 @@ func (k *checker) general() {
 		k.add(place{"name"}, "name is missing")
 	} else if bad := badName(k.Name); bad != "" {
 		k.add(place{"name"}, "%q can't be the site's name: %s", k.Name, bad)
+	} else if len(k.Name) > longestSite {
+		k.add(place{"name"}, "%s has more than %d characters", k.Name, longestSite)
 	}
 	if k.Zone == "" {
 		k.add(place{"zone"}, "zone is missing")
@@ -132,9 +137,6 @@ func (k *checker) general() {
 			// Without the value: it could be a private key.
 			k.add(place{"admin", "ssh_keys", i}, "this is not a public key, such as the line in ~/.ssh/id_ed25519.pub")
 		}
-	}
-	if k.Host.SSH == "" {
-		k.add(place{"host", "ssh"}, "host.ssh is missing")
 	}
 	if images := k.Host.Images; images == "" {
 		k.add(place{"host", "images"}, "host.images is missing")
@@ -262,6 +264,9 @@ func (k *checker) reserve(others []reserved, at place, name string, r Range, n N
 func (k *checker) uplink() {
 	at := place{"network", "uplink"}
 	uplink := k.Network.Uplink
+	if name := uplink.Interface; name != "" && !interfaces.MatchString(name) {
+		k.add(at.to("interface"), "%q is not the name of a network interface, such as enp1s0", name)
+	}
 	if !uplink.Router.IsValid() && !uplink.Gateway.IsValid() {
 		return
 	}
@@ -428,6 +433,9 @@ func (k *checker) names() {
 	}
 
 	taken := map[string]bool{}
+	for _, m := range k.ServiceMachines() {
+		taken[m.Name] = true
+	}
 	for _, c := range k.InOrder() {
 		for i, m := range c.Machines {
 			at := place{"clusters", c.Name, "machines", i, "name"}

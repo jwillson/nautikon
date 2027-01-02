@@ -1,0 +1,230 @@
+package libvirt_test
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jwillson/nautikon/internal/libvirt"
+	"github.com/jwillson/nautikon/internal/libvirt/virttest"
+	"github.com/jwillson/nautikon/internal/run"
+)
+
+const (
+	id1 = "00000000-0000-4000-8000-000000000001"
+	id2 = "00000000-0000-4000-8000-000000000002"
+)
+
+// spec is a machine of nautikon. Its folder has characters that mean something in XML.
+func spec(name, uuid string) libvirt.Spec {
+	const folder = `/srv/<a> & 'b' "c"/`
+	return libvirt.Spec{
+		Name: name, UUID: uuid, CPUs: 3, Memory: 2,
+		Disks: []libvirt.Disk{
+			{File: folder + "system.qcow2", Base: folder + "image.qcow2", Serial: "system"},
+			{File: folder + "data.qcow2", Serial: "data"},
+		},
+		Seed: folder + "seed.iso",
+		Cards: []libvirt.Card{
+			{MAC: "52:54:00:00:00:01", Network: "default"},
+			{MAC: "52:54:00:00:00:02", Bridge: "br0"},
+			{MAC: "52:54:00:00:00:03", Direct: "enp1s0"},
+		},
+	}
+}
+
+// machine is the XML of someone else's virtual machine.
+func machine(name, uuid, disk string) string {
+	return `<domain type='test'><name>` + name + `</name><uuid>` + uuid + `</uuid><memory>1</memory><os><type>hvm</type></os>
+		<devices>
+			<disk type='file' device='disk'><source file='` + disk + `'/><target dev='vda'/></disk>
+			<disk type='file' device='cdrom'><target dev='sda'/></disk>
+			<disk type='block' device='disk'><source dev='/dev/disk/by-id/of-` + name + `'/><target dev='vdb'/></disk>
+		</devices></domain>`
+}
+
+func machines(t *testing.T, h libvirt.Host) []libvirt.Machine {
+	t.Helper()
+	got, err := h.Machines(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestMachines(t *testing.T) {
+	h := libvirt.Host{Run: virttest.New(t, machine("other", id1, "/srv/a disk.qcow2")).Run}
+	keeper := spec("keeper", id2)
+	if err := h.Define(t.Context(), keeper); err != nil {
+		t.Fatal(err)
+	}
+	want := []libvirt.Machine{
+		{"other", id1, true, []string{"/srv/a disk.qcow2", "/dev/disk/by-id/of-other"}},
+		{"keeper", id2, false, []string{keeper.Disks[0].File, keeper.Disks[1].File, keeper.Seed}},
+	}
+	if got := machines(t, h); !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+
+	if err := h.Start(t.Context(), id2); err != nil {
+		t.Fatal(err)
+	}
+	want[1].Running = true
+	if got := machines(t, h); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the start: got  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestAHostWithoutMachines(t *testing.T) {
+	if got := machines(t, libvirt.Host{Run: virttest.New(t).Run}); len(got) != 0 {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// No answer must never pass for "there is no such machine".
+func TestALibvirtThatDoesNotAnswer(t *testing.T) {
+	t.Run("because it isn't there", func(t *testing.T) {
+		h := libvirt.Host{Run: func(ctx context.Context, c run.Cmd) error {
+			c.Args = append([]string{"virsh", "--connect", "qemu+unix:///system?socket=" + t.TempDir() + "/none"}, c.Args[3:]...)
+			return run.Run(ctx, c)
+		}}
+		if got, err := h.Machines(t.Context()); err == nil || !strings.Contains(err.Error(), "failed to connect") {
+			t.Errorf("got %+v and the error %v, want libvirt's own", got, err)
+		}
+	})
+	t.Run("because it hangs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := libvirt.Host{Run: func(ctx context.Context, _ run.Cmd) error {
+				<-ctx.Done()
+				return context.Cause(ctx)
+			}}
+			start := time.Now()
+			if got, err := h.Machines(t.Context()); err == nil || !strings.Contains(err.Error(), "has not answered") {
+				t.Errorf("got %+v and the error %v, want that libvirt has not answered", got, err)
+			}
+			if took := time.Since(start); took > 2*time.Minute {
+				t.Errorf("nautikon waited %v", took)
+			}
+		})
+	})
+}
+
+// It could be one with the name that nautikon wants for its own.
+func TestAMachineThatCannotBeReadIsNotLeftOut(t *testing.T) {
+	virsh := virttest.New(t, machine("keeper", id1, "/srv/other.qcow2"))
+	h := libvirt.Host{Run: func(ctx context.Context, c run.Cmd) error {
+		if slices.Contains(c.Args, "dumpxml") {
+			return errors.New("not today")
+		}
+		return virsh.Run(ctx, c)
+	}}
+	if got, err := h.Machines(t.Context()); err == nil {
+		t.Errorf("got %+v and no error", got)
+	}
+}
+
+func TestRemove(t *testing.T) {
+	const (
+		ns  = ` xmlns:test='http://libvirt.org/schemas/domain/test/1.0'`
+		off = `<test:runstate` + ns + `>5</test:runstate>`
+		// virsh managedsave does the same, but sometimes hangs: it can miss that its
+		// second thread is done.
+		saved = off + `<test:hasmanagedsave` + ns + `/>`
+	)
+	for state, tt := range map[string]struct {
+		xml     string // for libvirt's test driver
+		command []string
+	}{
+		"off":                    {off, nil},
+		"running":                {"", nil},
+		"off, with a snapshot":   {off, []string{"snapshot-create-as", id2, "before"}},
+		"off, with saved memory": {saved, nil},
+	} {
+		t.Run(state, func(t *testing.T) {
+			virsh := virttest.New(t,
+				machine("other", id1, "/srv/other.qcow2"),
+				// virsh would take the name 1 for the running machine with that number.
+				strings.Replace(machine("1", id2, "/srv/1.qcow2"), "<devices>", tt.xml+"<devices>", 1))
+			h := libvirt.Host{Run: virsh.Run}
+			if tt.command != nil {
+				virsh.Ask(t, tt.command...)
+			}
+			before := machines(t, h)
+			if err := h.Remove(t.Context(), before[1].UUID); err != nil {
+				t.Fatal(err)
+			}
+			if after := machines(t, h); !reflect.DeepEqual(after, before[:1]) {
+				t.Errorf("left are %+v, want %+v", after, before[:1])
+			}
+			if last := virsh.Calls[len(virsh.Calls)-3]; !strings.Contains(last, "--nvram") {
+				t.Errorf("virsh got %q, which would leave the firmware's settings behind", last)
+			}
+		})
+	}
+}
+
+func TestDefineNeverReplacesAnotherMachine(t *testing.T) {
+	h := libvirt.Host{Run: virttest.New(t, machine("keeper", id1, "/srv/other.qcow2")).Run}
+	before := machines(t, h)
+	if err := h.Define(t.Context(), spec("keeper", id2)); err == nil || !strings.Contains(err.Error(), id1) {
+		t.Errorf("error %v, want libvirt's", err)
+	}
+	if after := machines(t, h); !reflect.DeepEqual(after, before) {
+		t.Errorf("there are now %+v, want %+v", after, before)
+	}
+}
+
+func TestWhatAMachineHas(t *testing.T) {
+	virsh := virttest.New(t)
+	h := libvirt.Host{Run: virsh.Run}
+	if err := h.Define(t.Context(), spec("keeper", id1)); err != nil {
+		t.Fatal(err)
+	}
+	// libvirt ignores what it doesn't know, unless it checks the definition.
+	if call := virsh.Calls[0]; !strings.Contains(call, "--validate") {
+		t.Errorf("virsh got %q", call)
+	}
+	if info := virsh.Ask(t, "dominfo", id1); !strings.Contains(info, "Autostart:      enable") {
+		t.Errorf("the machine stays off after the host restarts:\n%s", info)
+	}
+	text := virsh.Ask(t, "dumpxml", id1)
+	for what, part := range map[string]string{
+		"2 GiB of memory": "<memory unit='KiB'>2097152</memory>",
+		"3 CPUs":          "<vcpu placement='static'>3</vcpu>",
+		"the host's CPU":  "<cpu mode='host-passthrough'",
+		"UEFI":            "<os firmware='efi'>",
+		"ACPI, which UEFI and virsh shutdown need": "<acpi/>",
+		"a clock in UTC, as Linux expects":         "<clock offset='utc'>",
+		"a start after it crashed":                 "<on_crash>restart</on_crash>",
+		"a disk that it starts from":               "<boot dev='hd'/>",
+		"a disk that gives back what it frees":     "<driver name='qemu' type='qcow2' discard='unmap'/>",
+		"its system disk":                          "<target dev='vda' bus='virtio'/>\n      <serial>system</serial>",
+		"its data disk":                            "<target dev='vdb' bus='virtio'/>\n      <serial>data</serial>",
+		"its first-boot files, read-only":          "<target dev='vdc' bus='virtio'/>\n      <readonly/>",
+		"a card on libvirt's network":              "<mac address='52:54:00:00:00:01'/>\n      <source network='default'/>",
+		"a card on the host's bridge":              "<mac address='52:54:00:00:00:02'/>\n      <source bridge='br0'/>",
+		"a card that shares the host's":            "<mac address='52:54:00:00:00:03'/>\n      <source dev='enp1s0' mode='bridge'/>",
+		"a console for virsh console":              "<console type='pty'",
+		"a channel for the guest agent":            "name='org.qemu.guest_agent.0'",
+		"random numbers for the first start":       "<rng model='virtio'>",
+	} {
+		if !strings.Contains(text, part) {
+			t.Errorf("the machine doesn't have %s: no %s in\n%s", what, part, text)
+		}
+	}
+	if n := strings.Count(text, "<model type='virtio'/>"); n != 3 {
+		t.Errorf("%d of 3 cards are fast", n)
+	}
+	// Servers start without them, and a TPM needs a program more on the host. UEFI reads
+	// a CD while it starts, and that can take very long.
+	for _, part := range []string{"<tpm", "<video", "<graphics", "cdrom"} {
+		if strings.Contains(text, part) {
+			t.Errorf("the machine has %s", part)
+		}
+	}
+}

@@ -33,11 +33,11 @@ func TestInitWritesAFileThatCheckAccepts(t *testing.T) {
 	if code != 0 {
 		t.Fatal(stderr)
 	}
-	const want = `example is in order: 3 clusters with 11 machines. Nothing was changed.
+	const want = `example is in order: 3 clusters with 11 machines, and 2 with services for them. Nothing was changed.
 
-The machines' own disks can grow to 500 GiB together, in /var/lib/nautikon of host.example.org.
+The machines' own disks can grow to 600 GiB together, in /var/lib/nautikon.
 
-Building it would ERASE these disks of host.example.org:
+Building it would ERASE these disks of the host:
   /dev/disk/by-id/ata-EXAMPLE_OBJECT     for storage-object-0
   /dev/disk/by-id/ata-EXAMPLE_OBJECT_1   for storage-object-1
   /dev/disk/by-id/ata-EXAMPLE_OBJECT_2   for storage-object-2
@@ -84,7 +84,7 @@ func TestCheckSaysWhenNoDiskIsErased(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdout, stderr, _ := run(t, "check", "--site", path)
-	if !strings.Contains(stdout, "Building it would erase no disk of host.example.org.\n") {
+	if !strings.Contains(stdout, "Building it would erase no disk of the host.\n") {
 		t.Errorf("got\n%s%s", stdout, stderr)
 	}
 }
