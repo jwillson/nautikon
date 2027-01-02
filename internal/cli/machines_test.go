@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
@@ -79,6 +80,24 @@ func (h realHost) nautikon(command string, more ...string) []string {
 
 func (h realHost) apply() []string { return h.nautikon("apply", "--secrets", h.folder+"/secrets") }
 
+// cut turns the gateway off, as a power cut does.
+func (h realHost) cut() {
+	h.Helper()
+	h.must("virsh", "--connect", "qemu:///system", "destroy", "small-gateway")
+}
+
+// look shows how the gateway is doing, for somebody who wants to know why the test failed.
+func (h realHost) look() {
+	out, err := h.run("ssh", "-i", h.folder+"/admin", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
+		"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "admin@192.0.2.1", "sudo bash -c "+program.Quote(`findmnt /srv
+ls -l /srv/git/gitops.git
+echo; echo "Files without content:"
+find /etc /srv /usr/local /var/lib/nautikon -xdev -type f -empty -mmin -60
+echo; echo "Warnings:"
+journalctl --boot --priority=warning --no-pager --lines=30`))
+	h.Logf("the gateway: %v\n%s", err, out)
+}
+
 // behind runs a script in the network behind the gateway.
 func (h realHost) behind(script string) string {
 	h.Helper()
@@ -101,7 +120,7 @@ func (h realHost) works(commits string) {
 	h.behind("curl --silent --show-error --fail --output /dev/null https://cloud-images.ubuntu.com/") // the rest of the world
 	git := "export GIT_SSH_COMMAND='ssh -i " + h.folder + "/admin -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'\n" +
 		"export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x\n" +
-		"rm -rf /tmp/gitops; git clone --quiet ssh://git@192.0.2.1/srv/git/gitops.git /tmp/gitops; cd /tmp/gitops\n"
+		"rm -rf /tmp/gitops; git clone --quiet ssh://git@192.0.2.1/srv/git/gitops.git /tmp/gitops 2>/tmp/clone || { cat /tmp/clone; exit 1; }; cd /tmp/gitops\n"
 	if got := h.behind(git + "{ git log --format=%s --reverse 2>/dev/null || true; } | xargs; git commit --quiet --allow-empty -m another; git push --quiet origin HEAD:main"); got != commits {
 		h.Errorf("git has the commits %q, want %q", got, commits)
 	}
@@ -130,14 +149,25 @@ func TestRealMachines(t *testing.T) {
 	t.Log(h.must(h.nautikon("doctor")...))
 	h.must(h.nautikon("secrets", "--to", h.folder+"/secrets")...)
 
+	defer func() {
+		if t.Failed() {
+			h.look()
+		}
+	}()
+
 	// Nobody knows when the power goes.
-	for range 8 {
+	for range 6 {
 		after := fmt.Sprintf("%.1f", 1+rand.Float64()*40)
 		out, err := h.run(append([]string{"timeout", "--signal=KILL", after}, h.apply()...)...)
 		t.Logf("killed after %s seconds:\n%s", after, out)
 		// The number depends on who wrote timeout. -1 means that it killed itself too.
 		if exit, ok := errors.AsType[*program.ExitError](err); err != nil && (!ok || !slices.Contains([]int{124, 137, -1}, exit.Code)) {
 			t.Fatal(err)
+		}
+		if strings.Contains(out, "access on small-gateway") { // so its first start is over
+			// By then the disk has the names of new files, but not yet what is in them.
+			time.Sleep(time.Duration(5+rand.IntN(8)) * time.Second)
+			h.cut()
 		}
 	}
 	t.Logf("the run that may finish:\n%s", h.must(h.apply()...))
@@ -160,15 +190,15 @@ sudo mkdir -p /etc/netns/behind
 echo nameserver 192.0.2.1 | sudo tee /etc/netns/behind/resolv.conf >/dev/null`)
 	h.works("")
 
-	// It does all of it again after a restart, without nautikon.
-	h.must("virsh", "--connect", "qemu:///system", "destroy", "small-gateway")
+	// It does all of it again after a power cut, without nautikon.
+	h.cut()
 	h.must("virsh", "--connect", "qemu:///system", "start", "small-gateway")
 	h.behind("for i in {1..180}; do dig +time=1 +tries=1 @192.0.2.1 k8s.example.org >/dev/null && curl --silent --max-time 1 --output /dev/null http://192.0.2.1:8088/ && exit; sleep 1; done; echo 'nobody answers'; exit 1")
 	h.works("another")
 	nothing()
 
 	// A new machine finds the old one's data.
-	h.must("virsh", "--connect", "qemu:///system", "destroy", "small-gateway")
+	h.cut()
 	h.must("virsh", "--connect", "qemu:///system", "undefine", "small-gateway", "--nvram")
 	if err := os.Remove(filepath.Join("/srv/nautikon/machines/small-gateway/system.qcow2")); err != nil {
 		t.Fatal(err)
