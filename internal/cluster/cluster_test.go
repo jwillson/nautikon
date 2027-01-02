@@ -14,6 +14,7 @@ import (
 	"github.com/jwillson/nautikon/internal/cluster/clustertest"
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
+	"github.com/jwillson/nautikon/internal/kube"
 	"github.com/jwillson/nautikon/internal/run"
 	"github.com/jwillson/nautikon/internal/steps"
 )
@@ -64,7 +65,7 @@ func newWorld(t *testing.T) *world {
 	w := &world{Live: clustertest.NewLive(t), t: t}
 	w.Repository, w.Commit = siteRepository(t, nil), commit
 	w.c = cluster.Cluster{
-		Name: "the temporary cluster", Kubeconfig: w.Kubeconfig, Kubectl: w.Kubectl, Helm: hosttest.Program(t, host.Helm), Folder: t.TempDir(), Run: w.Run,
+		Name: "the temporary cluster", API: kube.API{Kubeconfig: w.Kubeconfig, Kubectl: w.Kubectl, Folder: t.TempDir(), Run: w.Run}, Helm: hosttest.Program(t, host.Helm),
 		Repository: w.Repository, Commit: commit, Of: "management", Services: []string{"installer"},
 		Variables: map[string]string{"SITE_MANAGEMENT_ADDRESS_BOOT": "192.0.2.101"},
 		Network:   map[string]any{"api": map[string]any{"host": "192.0.2.99", "port": 6443}},
@@ -328,7 +329,7 @@ func TestMistakesInTheRepository(t *testing.T) {
 			if err := os.WriteFile(path, []byte(strings.Replace(string(text), test.old, test.new, 1)), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			c := cluster.Cluster{Name: "the temporary cluster", Kubectl: kubectl, Folder: t.TempDir(), Run: run.Run, Repository: dir, Of: "management", Services: []string{"installer"}}
+			c := cluster.Cluster{Name: "the temporary cluster", API: kube.API{Kubectl: kubectl, Folder: t.TempDir(), Run: run.Run}, Repository: dir, Of: "management", Services: []string{"installer"}}
 			if _, err := c.Steps(t.Context()); err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), dir) {
 				t.Errorf("got %v, want %s", err, test.want)
 			}

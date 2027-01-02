@@ -12,6 +12,7 @@ import (
 	"github.com/jwillson/nautikon/internal/cluster"
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/image"
+	"github.com/jwillson/nautikon/internal/kube"
 	"github.com/jwillson/nautikon/internal/remote"
 	"github.com/jwillson/nautikon/internal/repository"
 	"github.com/jwillson/nautikon/internal/run"
@@ -104,7 +105,7 @@ func (s Site) temporary(i image.Image) (steps.Step, error) {
 			return nil, err
 		}
 		return cluster.Cluster{
-			Name: step.Name, Kubeconfig: kubeconfig, Kubectl: s.Host.File(host.Kubectl), Helm: s.Host.File(host.Helm), Folder: s.Folder, Run: s.Host.Run,
+			Name: step.Name, API: kube.API{Kubeconfig: kubeconfig, Kubectl: s.Host.File(host.Kubectl), Folder: s.Folder, Run: s.Host.Run}, Helm: s.Host.File(host.Helm),
 			Repository: files, Commit: commit, Of: "management", Services: installers, Variables: repository.TemporaryVariables(s.Site),
 			Network: map[string]any{"k8sServiceHost": s.Temporary().API.String(), "k8sServicePort": 6443},
 			Key:     reader.Private, HostKey: server.HostKey,

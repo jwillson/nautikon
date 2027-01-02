@@ -18,6 +18,7 @@ import (
 	"github.com/jwillson/nautikon/internal/cluster/clustertest"
 	"github.com/jwillson/nautikon/internal/host"
 	"github.com/jwillson/nautikon/internal/host/hosttest"
+	"github.com/jwillson/nautikon/internal/kube"
 	"github.com/jwillson/nautikon/internal/machines"
 	"github.com/jwillson/nautikon/internal/remote/remotetest"
 	"github.com/jwillson/nautikon/internal/repository"
@@ -150,11 +151,11 @@ func TestRealCluster(t *testing.T) {
 	}
 
 	c := cluster.Cluster{
-		Name: "the temporary cluster", Kubeconfig: kubeconfig, Kubectl: kubectl, Helm: hosttest.Program(t, host.Helm), Folder: t.TempDir(),
-		Run: func(ctx context.Context, c run.Cmd) error {
+		Name: "the temporary cluster", Helm: hosttest.Program(t, host.Helm),
+		API: kube.API{Kubeconfig: kubeconfig, Kubectl: kubectl, Folder: t.TempDir(), Run: func(ctx context.Context, c run.Cmd) error {
 			c.Env = slices.Concat([]string{"HOME=" + home}, c.Env)
 			return run.Run(ctx, c)
-		},
+		}},
 		Of: "management", Services: []string{"installer"}, Variables: map[string]string{"SITE_MANAGEMENT_ADDRESS_BOOT": "192.0.2.101"},
 		Network: map[string]any{"k8sServiceHost": api},
 		Key:     do("cat", reader) + "\n", HostKey: remote.HostKey,
