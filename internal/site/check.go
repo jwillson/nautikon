@@ -463,6 +463,8 @@ func (k *checker) names() {
 				k.add(at, "%s has more than %d characters", m.Name, longestName)
 			case taken[m.Name]:
 				k.add(at, "%s is already the name of a machine", m.Name)
+			case m.Name == "ns": // the gateway answers to it
+				k.add(at, "ns.%s is already the name of the site's DNS server", k.Zone)
 			}
 			taken[m.Name] = true
 		}

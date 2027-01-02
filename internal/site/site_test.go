@@ -77,6 +77,7 @@ func TestMistakes(t *testing.T) {
 		{"long machine name", "name: storage-object-0", "name: " + strings.Repeat("a", 52), 0, "has more than 51 characters"},
 		{"same name twice", worker, "name: storage-object-0\n", 0, "storage-object-0 is already the name of a machine"},
 		{"name of a service machine", worker, "name: example-gateway\n", 0, "example-gateway is already the name of a machine"},
+		{"name of the DNS server", worker, "name: ns\n", 0, "ns.k8s.example.org is already the name of the site's DNS server"},
 		{"long site name", "name: example\n", "name: " + strings.Repeat("a", 56) + "\n", 0, "has more than 55 characters"},
 		{"private key", "- ssh-ed25519 ", "- -----BEGIN OPENSSH PRIVATE KEY----- ", 0, "this is not a public key"},
 
