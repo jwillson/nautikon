@@ -15,7 +15,8 @@ import (
 type Machine struct {
 	Name    string
 	UUID    string
-	Running bool
+	Running bool     // also if it is paused
+	Paused  bool     // by libvirt, when it wants to write and the host's disk is full, or by somebody
 	Disks   []string // the host's files and devices that are its disks
 
 	Autostart bool // it starts with the host
@@ -29,6 +30,10 @@ func (h Host) Machines(ctx context.Context) ([]Machine, error) {
 		return nil, err
 	}
 	autostart, err := h.virsh(ctx, nil, "list", "--all", "--autostart", "--uuid")
+	if err != nil {
+		return nil, err
+	}
+	paused, err := h.virsh(ctx, nil, "list", "--state-paused", "--uuid")
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +56,10 @@ func (h Host) Machines(ctx context.Context) ([]Machine, error) {
 		if err := xml.Unmarshal([]byte(text), &domain); err != nil {
 			return nil, fmt.Errorf("the definition of the machine %s: %w", uuid, err)
 		}
-		m := Machine{Name: domain.Name, UUID: uuid, Running: domain.ID != "", Autostart: slices.Contains(strings.Fields(autostart), uuid)}
+		m := Machine{
+			Name: domain.Name, UUID: uuid, Running: domain.ID != "",
+			Paused: slices.Contains(strings.Fields(paused), uuid), Autostart: slices.Contains(strings.Fields(autostart), uuid),
+		}
 		for _, disk := range domain.Disks {
 			if source := cmp.Or(disk.Source.File, disk.Source.Device); source != "" {
 				m.Disks = append(m.Disks, source)
@@ -167,6 +175,12 @@ func (h Host) Autostart(ctx context.Context, uuid string) error {
 // Start turns a machine on.
 func (h Host) Start(ctx context.Context, uuid string) error {
 	_, err := h.virsh(ctx, nil, "start", uuid)
+	return err
+}
+
+// Resume lets a paused machine go on.
+func (h Host) Resume(ctx context.Context, uuid string) error {
+	_, err := h.virsh(ctx, nil, "resume", uuid)
 	return err
 }
 

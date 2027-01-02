@@ -58,7 +58,8 @@ func machines(t *testing.T, h libvirt.Host) []libvirt.Machine {
 }
 
 func TestMachines(t *testing.T) {
-	h := libvirt.Host{Run: virttest.New(t, machine("other", id1, "/srv/a disk.qcow2")).Run}
+	virsh := virttest.New(t, machine("other", id1, "/srv/a disk.qcow2"))
+	h := libvirt.Host{Run: virsh.Run}
 	keeper := spec("keeper", id2)
 	if err := h.Define(t.Context(), keeper); err != nil {
 		t.Fatal(err)
@@ -85,6 +86,19 @@ func TestMachines(t *testing.T) {
 	want[1].Autostart = true
 	if got := machines(t, h); !reflect.DeepEqual(got, want) {
 		t.Errorf("when it starts with the host: got  %+v\nwant %+v", got, want)
+	}
+
+	virsh.Ask(t, "suspend", id2)
+	want[1].Paused = true
+	if got := machines(t, h); !reflect.DeepEqual(got, want) {
+		t.Errorf("when it is paused: got  %+v\nwant %+v", got, want)
+	}
+	if err := h.Resume(t.Context(), id2); err != nil {
+		t.Fatal(err)
+	}
+	want[1].Paused = false
+	if got := machines(t, h); !reflect.DeepEqual(got, want) {
+		t.Errorf("when it goes on: got  %+v\nwant %+v", got, want)
 	}
 }
 

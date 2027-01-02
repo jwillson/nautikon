@@ -199,6 +199,8 @@ func (h *Host) Machine(m site.Machine, i Image, k Keys) steps.Step {
 				return "it is not there", nil
 			case !own.Running:
 				return "it is off", nil
+			case own.Paused:
+				return "it is paused, as libvirt does when the host's disk is full", nil
 			case !own.Autostart:
 				return "it doesn't start with the host", nil
 			}
@@ -215,6 +217,9 @@ func (h *Host) Machine(m site.Machine, i Image, k Keys) steps.Step {
 				if err := h.libvirt.Autostart(ctx, own.UUID); err != nil {
 					return err
 				}
+			}
+			if own.Paused {
+				return h.libvirt.Resume(ctx, own.UUID)
 			}
 			if !own.Running {
 				return h.libvirt.Start(ctx, own.UUID)

@@ -381,6 +381,21 @@ func TestAMachineThatIsOff(t *testing.T) {
 	}
 }
 
+// virsh says that such a machine is running.
+func TestAMachineThatIsPaused(t *testing.T) {
+	w := newWorld(t)
+	i := w.image()
+	if _, err := w.gateway(i); err != nil {
+		t.Fatal(err)
+	}
+	w.Virsh.Ask(t, "suspend", "example-gateway")
+	got, err := w.gateway(i)
+	w.want(got, err, "missing  the machine example-gateway: it is paused, as libvirt does when the host's disk is full\n", "made  ")
+	if w.changes() != "resume" {
+		t.Errorf("it did more than let it go on: %s", w.changes())
+	}
+}
+
 // The machine is gone, or the last run ended before it was there. What is on the data
 // disk stays, and the rest is made anew.
 func TestTheDataOutlivesTheMachine(t *testing.T) {
